@@ -172,19 +172,30 @@ const results = e => e.filter(x => x.type === 'tool').map(x => x.result);
       assert.ok(!wantsProject(t), 'no project cue: ' + t);
     assert.ok(!systemPrompt('chat', '', '2026-12-20', []).includes('Open project folder'), 'plain chat prompt unchanged');
     assert.ok(systemPrompt('chat', '', '2026-12-20', [], { aboutProjects: true }).endsWith(ABOUT_PROJECTS));
+    assert.ok(systemPrompt('chat', '', '2026-12-20', [], { aboutProjects: true, dev: true }).includes(ABOUT_PROJECTS));
     assert.ok(!systemPrompt('coder', 'x', '2026-12-20', [], { aboutProjects: true }).includes(ABOUT_PROJECTS), 'project mode has real tools instead');
     // "Offline" isn't "isolated": project mode says run_command reaches other installed tools.
     assert.match(systemPrompt('coder', 'x', '2026-12-20'), /claude -p/);
     assert.ok(!systemPrompt('chat', '', '2026-12-20', []).includes('claude -p'), 'plain chat has no commands to run');
-    // Opened on swper's own source, the prompt says this is its harness and how to change it.
-    const { SELF_SOURCE } = require('../web/agent.js');
-    assert.ok(systemPrompt('coder', 'x', '2026-12-20', [], { selfSource: true }).includes(SELF_SOURCE));
-    assert.ok(!systemPrompt('coder', 'x', '2026-12-20').includes(SELF_SOURCE), 'other projects: just where swper\'s source is');
-    for (const [files, want] of [[['scripts/self_build.sh', 'web/agent.js'], true], [['web/agent.js'], false]]) {
-      const s = new Agent({ baseUrl: 'http://x', today: '2026-12-20', tools: { read: async p => { if (files.includes(p)) return 'x'; throw new Error('missing'); } } });
+    // Dev edition, opened on swper's own source: the prompt says this is its harness and how to change it.
+    // A release copy says its harness is fixed, even on swper's source, and never offers to build itself.
+    const { SELF_SOURCE, SELF_CUSTOM, HARNESS_FIXED, ABOUT_SELF_DEV } = require('../web/agent.js');
+    assert.ok(systemPrompt('coder', 'x', '2026-12-20', [], { selfSource: 'custom', dev: true }).includes(SELF_CUSTOM), 'Developer Mode copy');
+    assert.match(HARNESS_FIXED, /Developer Mode/, 'normal mode points to Developer Mode');
+    assert.ok(systemPrompt('coder', 'x', '2026-12-20', [], { selfSource: true, dev: true }).includes(SELF_SOURCE));
+    assert.ok(!systemPrompt('coder', 'x', '2026-12-20', [], { dev: true }).includes(SELF_SOURCE), 'other projects: just where swper\'s source is');
+    for (const o of [{}, { selfSource: true }]) {
+      const rel = systemPrompt('coder', 'x', '2026-12-20', [], o);
+      assert.ok(rel.includes(HARNESS_FIXED) && !rel.includes(SELF_SOURCE), 'release: harness fixed, own version welcome');
+    }
+    assert.ok(!systemPrompt('chat', '', '2026-12-20', [], { aboutProjects: true }).includes(ABOUT_SELF_DEV), 'release chat: not a dev edition');
+    assert.ok(systemPrompt('chat', '', '2026-12-20', [], { aboutProjects: true, dev: true }).endsWith(ABOUT_SELF_DEV));
+    for (const [files, dev, want] of [[['scripts/self_build.sh', 'web/agent.js'], true, SELF_SOURCE], [['BASE_VERSION', 'web/agent.js'], true, SELF_CUSTOM], [['web/agent.js'], true, null], [['scripts/self_build.sh', 'web/agent.js'], false, null], [['BASE_VERSION', 'web/agent.js'], false, null]]) {
+      const s = new Agent({ baseUrl: 'http://x', today: '2026-12-20', dev, tools: { read: async p => { if (files.includes(p)) return 'x'; throw new Error('missing'); } } });
       s.reset('coder', 'x');
       await s.loadMemory(); s.refreshSystem();
-      assert.equal(s.messages[0].content.includes(SELF_SOURCE), want, 'self-source detection: ' + files.join(','));
+      const sys = s.messages[0].content;
+      assert.ok(want ? sys.includes(want) : !sys.includes(SELF_SOURCE) && !sys.includes(SELF_CUSTOM), 'self-source detection: ' + files.join(',') + (dev ? ' (dev)' : ' (release)'));
     }
     const seen = [];
     const a = new Agent({ today: '2026-12-20' });
@@ -381,6 +392,24 @@ const results = e => e.filter(x => x.type === 'tool').map(x => x.result);
     fakeModel([[['edit_file', { path: 'notes.md', old_text: 'a', new_text: 'b' }]], 'Done.']);
     ag = coder(); await ag.send('tidy the notes');
     assert.strictEqual(nudges(ag).length, 0, 'no tests were run: no reminder');
+  }
+
+  {
+    // Developer Mode: every edit to swper's own copy asks the person (o.self), and "no" stops it.
+    const files = { 'web/agent.js': 'a', 'BASE_VERSION': '0.1.0' };
+    const tools = { read: async p => { if (p in files) return files[p]; throw new Error('missing'); },
+      write: async (p, c) => { files[p] = c; return 'ok'; }, list: async () => '' };
+    for (const allow of [true, false]) {
+      const asked = [];
+      files['web/agent.js'] = 'a';
+      fakeModel([[['edit_file', { path: 'web/agent.js', old_text: 'a', new_text: 'b' }]], 'Done.']);
+      const ag = new Agent({ baseUrl: 'http://x', tools, dev: true, today: '2026-12-20', approve: async (what, o = {}) => { asked.push(o); return allow; } });
+      ag.reset('coder', 'custom');
+      await ag.send('make yourself say hi first');
+      assert.equal(ag.selfSource, 'custom');
+      assert.ok(asked.some(o => o.self), 'self-edit asks');
+      assert.equal(files['web/agent.js'], allow ? 'b' : 'a', allow ? 'allowed edit lands' : 'declined edit does not');
+    }
   }
 
   {

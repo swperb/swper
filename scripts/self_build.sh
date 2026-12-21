@@ -59,7 +59,7 @@ sha=""
 [[ -f $MODEL.sha256 ]] && sha=$(tr -d '[:space:]' < "$MODEL.sha256")
 [[ $sha =~ '^[0-9a-f]{64}$' ]] || sha=""
 
-SWPER_OUT=$OUT SWPER_ARCHS=arm64 SWPER_SKIP_MODEL_COPY=1 SWPER_MODEL_SHA256=$sha \
+SWPER_EDITION=dev SWPER_OUT=$OUT SWPER_ARCHS=arm64 SWPER_SKIP_MODEL_COPY=1 SWPER_MODEL_SHA256=$sha \
   scripts/build_app.sh "$MODEL" "$LLAMA" ${SWPER_BUILD_QUICK:-} > "$TMPC/build.log" 2>&1 \
   || { grep -v 'replacing existing signature' "$TMPC/build.log" | tail -30; fail "scripts/build_app.sh"; }
 rmdir "${OUT:h}/.model" 2>/dev/null || true

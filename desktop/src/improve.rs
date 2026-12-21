@@ -10,8 +10,14 @@ use std::process::{Child, Command, Stdio};
 
 pub struct Run { child: Child, awake: Option<Child> }
 
-/// Is this folder a swper checkout that has the improvement loop?
-pub fn available(root: &Path) -> bool { root.join("tests/improve.cjs").is_file() && root.join("web/agent.js").is_file() }
+/// "dev" when built with SWPER_EDITION=dev or run from a web folder (SWPER_WEB); else "release".
+/// Only a dev edition changes itself: a release copy changes through tested updates.
+pub fn edition() -> &'static str {
+    if option_env!("SWPER_EDITION") == Some("dev") || crate::devweb::dir().is_some() { "dev" } else { "release" }
+}
+
+/// Is this folder a swper checkout that has the improvement loop, in a dev edition?
+pub fn available(root: &Path) -> bool { edition() == "dev" && root.join("tests/improve.cjs").is_file() && root.join("web/agent.js").is_file() }
 
 fn node() -> Option<String> {
     // Apps started from the Dock don't get the shell's PATH, so look in the usual places too.

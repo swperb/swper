@@ -95,6 +95,11 @@ ${QUICK_URL:+  <key>SwperQuickModelURL</key><string>$QUICK_URL</string>}
 #                     default: the Hugging Face file at a fixed commit, for the standard 9B model
 xml() { print -r -- "${1//&/&amp;}" | sed -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 EXTRA_PLIST=""
+# SWPER_EDITION=dev: a dev edition that may change itself (scripts/self_build.sh sets it). Releases leave it out.
+if [[ ${SWPER_EDITION:-} == dev ]]; then
+  EXTRA_PLIST+="  <key>SwperEdition</key><string>dev</string>
+"
+fi
 if [[ -n ${SWPER_GOOGLE_CLIENT_ID:-} ]]; then
   EXTRA_PLIST+="  <key>SwperGoogleClientID</key><string>$(xml "$SWPER_GOOGLE_CLIENT_ID")</string>
   <key>SwperGoogleClientSecret</key><string>$(xml "${SWPER_GOOGLE_CLIENT_SECRET:-}")</string>
