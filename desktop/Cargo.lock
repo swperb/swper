@@ -3711,7 +3711,7 @@ dependencies = [
 
 [[package]]
 name = "swper-desktop"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -3732,6 +3732,7 @@ dependencies = [
  "tauri-plugin-clipboard-manager",
  "tauri-plugin-dialog",
  "ureq",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

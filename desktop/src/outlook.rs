@@ -10,6 +10,7 @@ fn run(script: &str, vars: &[(&str, String)]) -> Result<Value, String> {
     use std::process::{Command, Stdio};
     let full = format!("$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; {script}");
     let mut c = Command::new("powershell");
+    crate::proc::no_window(&mut c);
     c.args(["-NoProfile", "-NonInteractive", "-Command", &full]).stdin(Stdio::null());
     for (k, v) in vars { c.env(k, v); }
     let out = c.output().map_err(|e| format!("Couldn't start PowerShell: {e}"))?;

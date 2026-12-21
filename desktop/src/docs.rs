@@ -7,6 +7,7 @@
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use crate::proc::no_window;
 
 pub fn text(p: &Path) -> Result<String, String> {
     let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -45,19 +46,19 @@ fn pdf(p: &Path) -> Result<String, String> {
         // PDFKit through the system's own script runner; the path goes in as an argument.
         let js = "function run(a){ObjC.import('PDFKit');const d=$.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(a[0]));\
                   if(!d||d.isNil())throw new Error('Could not open the PDF.');const s=d.string;return (s&&!s.isNil())?s.js:'';}";
-        let out = Command::new("/usr/bin/osascript").args(["-l", "JavaScript", "-e", js]).arg(p)
+        let out = no_window(&mut Command::new("/usr/bin/osascript")).args(["-l", "JavaScript", "-e", js]).arg(p)
             .stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
         if !out.status.success() { return Err("Could not open the PDF.".into()); }
         return Ok(String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string());
     }
-    let out = Command::new("pdftotext").arg("-layout").arg(p).arg("-").stdin(Stdio::null()).output()
+    let out = no_window(&mut Command::new("pdftotext")).arg("-layout").arg(p).arg("-").stdin(Stdio::null()).output()
         .map_err(|_| "Reading PDF here needs pdftotext (the poppler-utils package). Install it, or attach the text instead.".to_string())?;
     if !out.status.success() { return Err("Could not open the PDF.".into()); }
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
 fn output(exe: &str, args: &[&str], p: &Path) -> Result<String, String> {
-    let out = Command::new(exe).args(args).arg(p).stdin(Stdio::null()).stderr(Stdio::null()).output().map_err(|e| e.to_string())?;
+    let out = no_window(&mut Command::new(exe)).args(args).arg(p).stdin(Stdio::null()).stderr(Stdio::null()).output().map_err(|e| e.to_string())?;
     if !out.status.success() { return Err("Could not read this document.".into()); }
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }

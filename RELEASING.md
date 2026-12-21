@@ -39,6 +39,20 @@ The model isn't in any package. On first launch swper downloads it once from the
 
 ## Making a release
 
+On the release Mac, one command does all of it:
+
+```bash
+scripts/cut_release.sh 0.1.3 --notes "What changed, in a line people see in the app"
+```
+
+It sets the version, commits only the version files, pushes the branch and the tag (CI builds
+Windows and Linux), builds and notarizes the Mac release from a clean checkout of the tag with
+llama.cpp's Mac build pinned in `desktop/llama.json`, signs every system's entry into one
+`update.json`, uploads the Mac files, the feed and one `SHA256SUMS`, and makes the release
+"latest". It checks first that this Mac has the key, the Developer ID and the notary profile, so
+it doesn't tag a release it can't finish. Run it again with the same version to finish one that
+stopped partway. `SWPER_SKIP_PUBLISH=1` stops before publishing. The steps it runs, by hand:
+
 1. **Version.** Bump `version` in `desktop/tauri.conf.json` (and `desktop/Cargo.toml`, `VERSION`).
    Updates only install a newer version, so it must go up.
 2. **Mac build.** On an Apple Silicon Mac, from a clean checkout of the commit you're releasing:

@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use crate::proc::no_window;
 use std::time::{Duration, Instant};
 
 const SKIP_DIRS: &[&str] = &[".git", "node_modules", "__pycache__", ".venv", "venv", ".DS_Store", ".build", "dist", "build"];
@@ -69,6 +70,7 @@ pub fn cap_output(s: String) -> String {
 /// Runs a program with a time limit, collecting up to 2 MB of output (stdout and stderr together).
 pub fn run_process(exe: &str, args: &[String], cwd: &Path, timeout: f64, env: Option<&Vec<(String, String)>>) -> Run {
     let mut cmd = Command::new(exe);
+    no_window(&mut cmd);   // without it every command the agent runs flashes a console on Windows
     cmd.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     if let Some(env) = env { cmd.env_clear(); for (k, v) in env { cmd.env(k, v); } }
     #[cfg(unix)]
@@ -100,7 +102,7 @@ pub fn run_process(exe: &str, args: &[String], cwd: &Path, timeout: f64, env: Op
             Ok(None) if Instant::now() > deadline => {
                 timed_out = true;
                 #[cfg(unix)]
-                { let _ = Command::new("kill").args(["-KILL", "--", &format!("-{}", child.id())]).status(); }   // "--": a group id, on Linux too
+                { let _ = no_window(&mut Command::new("kill")).args(["-KILL", "--", &format!("-{}", child.id())]).status(); }   // "--": a group id, on Linux too
                 let _ = child.kill();
                 break child.wait().ok();
             }
@@ -118,9 +120,9 @@ pub fn run_process(exe: &str, args: &[String], cwd: &Path, timeout: f64, env: Op
 fn git_installed() -> bool {
     // On a Mac without developer tools, /usr/bin/git is a stub that pops up an install dialog.
     if cfg!(target_os = "macos") {
-        return Command::new("/usr/bin/xcode-select").arg("-p").stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
+        return no_window(&mut Command::new("/usr/bin/xcode-select")).arg("-p").stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
     }
-    Command::new("git").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+    no_window(&mut Command::new("git")).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
 }
 
 /// "*.js" matches a file name; "src/**/*.js" matches a path. No wildcard: part of the name.
