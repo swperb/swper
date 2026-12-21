@@ -49,9 +49,10 @@ async function main() {
       if (only && s.name !== only) continue;
       const url = `${base}/index.html?${new URLSearchParams({ screen: s.screen, ...(old ? { old: '1' } : {}) })}`;
       // A fresh start each time: no saved chat, no "seen it already" notes.
-      await send('Page.navigate', { url: 'about:blank' }); await sleep(200);
+      // localStorage belongs to the page's origin, so clear it there, then load again.
+      await send('Page.navigate', { url }); await sleep(500);
       await evaluate(`try { localStorage.clear() } catch (_) {}`);
-      await send('Page.navigate', { url }); await sleep(s.wait || 2500);
+      await send('Page.reload', { ignoreCache: true }); await sleep(s.wait || 2500);
       if (s.ask) {
         await evaluate(`(() => { const t = document.getElementById('input'); t.value = ${JSON.stringify(s.ask)}; document.getElementById('send').click(); })()`);
         const t0 = Date.now();

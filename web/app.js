@@ -355,8 +355,9 @@
       }
       cur.root.appendChild(bar);
     }
-    foundCards();
+    const named = foundCards();
     privacyLine();
+    if (named) nextStep();
     if (state.offerGmailAfter) {
       state.offerGmailAfter = false;
       if (!state.mailAsked) { state.mailAsked = true; gmailCard(cur.root, { after: true }); }
@@ -383,11 +384,24 @@
     const name = p => base(p).toLowerCase();
     const stem = p => name(p).replace(/\.[a-z0-9]{1,5}$/, '');
     const named = [...cur.found.values()].filter(f => said.includes(name(f.path)) || (stem(f.path).length > 3 && said.includes(stem(f.path)))).slice(0, 3);
-    if (!named.length) return;
+    if (!named.length) return false;
+    // The card shows where it is: in the answer, a path becomes just the file's name.
+    const folderOf = p => String(p).replace(/\/[^/]*$/, '');
+    const plainFolder = p => p.replace(/^~\/?/, '').replace(/\/+$/, '').split('/').join(' › ') || 'your home folder';
+    for (const c of cur.root.querySelectorAll('.body code')) {
+      const t = c.textContent.trim().replace(/[\u2010-\u2014]/g, '-');
+      const f = named.find(x => t === x.path || t === base(x.path) || t.endsWith('/' + base(x.path)));
+      if (f) { c.replaceWith(el('strong', '', esc(base(f.path)))); continue; }
+      const d = named.find(x => t.replace(/\/+$/, '') === folderOf(x.path));
+      if (d) c.replaceWith(document.createTextNode(plainFolder(folderOf(d.path))));
+    }
     const box = el('div', 'found');
     for (const f of named) box.appendChild(fileCard(f));
     cur.root.appendChild(box);
-    // After the first find: one next step that builds on it.
+    return true;
+  }
+  // After the first find: one next step that builds on it.
+  function nextStep() {
     if (!once.seen('firstFind')) {
       once.mark('firstFind');
       const next = el('div', 'nextstep', '<span>Next, try asking about your week:</span>');
@@ -573,20 +587,21 @@
   }
   // After a reply ends (finished, stopped, failed): what's still queued. After a stop or a failure
   // it goes back into the message box; otherwise it is sent as the next message.
-  // The model's name in the status row and the sidebar.
+  // The model stays behind the curtain: no name, size or speed on screen. A power user finds it by
+  // hovering "this computer" in the Environment panel (or sets SWPER_MODEL / SWPER_CTX).
   function showModel() {
     const c = state.cfg || {};
     const name = String(c.model || '').replace(/^Qwen_/, '').replace(/-Q\d.*$/, '').replace(/-/g, ' ');
-    $('srModel').textContent = name; $('footModel').textContent = name + (c.quick ? ' (fast start)' : '');
     $('modelDot').classList.toggle('on', !!c.running || !!c.port);
-    // What the machine indexer chose for this computer, and why (hover for the reasons).
-    const m = c.machine, hint = $('machineHint');
-    if (hint && m && m.model) {
-      const quant = (String(m.model).match(/-(I?Q\d\w*)\.gguf$/) || [])[1];
-      const speed = m.measured && m.measured.writePerSecond ? `${Math.round(m.measured.writePerSecond)} tok/s` : '';
-      hint.textContent = [quant, m.context ? `${Math.round(m.context / 1024)}K` : '', speed].filter(Boolean).join(' · ') || 'this computer';
-      hint.title = ['How swper set itself up for this computer:', ...(m.reasons || [])].join('\n');
-    }
+    const m = c.machine || {}, hint = $('machineHint');
+    if (!hint) return;
+    const quant = (String(m.model || c.model || '').match(/-(I?Q\d\w*)(\.gguf)?$/) || [])[1];
+    const ctx = m.context || c.context;
+    const speed = m.measured && m.measured.writePerSecond ? `${Math.round(m.measured.writePerSecond)} tokens/s` : '';
+    hint.textContent = 'this computer';
+    hint.title = ['How swper set itself up for this computer:',
+      [name, quant, ctx ? `${Math.round(ctx / 1024)}K context` : '', speed, c.quick ? 'fast start while the rest arrives' : ''].filter(Boolean).join(' · '),
+      ...(m.reasons || [])].filter(Boolean).join('\n');
   }
   function afterReply(stopped) {
     refreshProjectInfo();
