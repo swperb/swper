@@ -268,7 +268,8 @@ function nodePersonal(fixture, today) {
     },
     async readFoundFile(p) {
       if (!foundPaths.has(p)) throw new Error('swper can only open files that find_my_files returned. Search for it first.');
-      if (['xlsx', 'numbers'].includes(ext(p))) throw new Error('Spreadsheet files can\'t be read yet. In Excel or Numbers, use File > Export > CSV, then attach the CSV.');
+      // The fixture spreadsheets are placeholder bytes: the host's reader (sheets.rs) says so like this.
+      if (['xlsx', 'numbers'].includes(ext(p))) throw new Error('Could not open this spreadsheet.');
       return fs.readFileSync(path.join(home, p.slice(2)), 'utf8');
     },
     async calendar(from, to, query) {

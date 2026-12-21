@@ -82,3 +82,9 @@ pub fn read_mail(entry_id: &str) -> Result<Value, String> {
           date = $m.ReceivedTime.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); body = $b.Substring(0, [Math]::Min(30000, $b.Length)) }})");
     run(&script, &[("SWPER_ID", entry_id.to_string()), ("SWPER_ONE", "1".into())]).map_err(|_| "That message is no longer in Outlook.".to_string())
 }
+
+/// Shows one message in Outlook's own window (for the mail card). Nothing is changed.
+pub fn show_mail(entry_id: &str) -> Result<Value, String> {
+    let script = format!("{OPEN} $ns.GetItemFromID($env:SWPER_ID).Display(); '[]'");
+    run(&script, &[("SWPER_ID", entry_id.to_string())]).map(|_| Value::Bool(true)).map_err(|_| "That message is no longer in Outlook.".to_string())
+}

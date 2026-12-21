@@ -37,7 +37,7 @@ pub struct Gmail {
 fn b64url(b: &[u8]) -> String { base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b) }
 fn random(n: usize) -> String { let mut b = vec![0u8; n]; getrandom::getrandom(&mut b).expect("random"); b64url(&b) }
 
-fn enc(s: &str) -> String {
+pub fn enc(s: &str) -> String {
     s.bytes().map(|c| if c.is_ascii_alphanumeric() || b"-._~".contains(&c) { (c as char).to_string() } else { format!("%{c:02X}") }).collect()
 }
 fn query(items: &[(&str, &str)]) -> String { items.iter().map(|(k, v)| format!("{}={}", enc(k), enc(v))).collect::<Vec<_>>().join("&") }
@@ -273,7 +273,7 @@ fn unenc(s: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-fn open_browser(url: &str) {
+pub fn open_browser(url: &str) {
     let _ = if cfg!(target_os = "macos") { std::process::Command::new("open").arg(url).spawn() }   // gui-launch
         else if cfg!(windows) { std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn() }   // gui-launch
         else { std::process::Command::new("xdg-open").arg(url).spawn() };   // gui-launch

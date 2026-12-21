@@ -1,0 +1,1 @@
+{"kind":"chat","fixture":"../../fixtures/personal-home","today":"2027-03-08","prompt":"Did my return for the hiking boots hit my card yet?","expect_all":["129.95"],"expect_any":["03/05","March 5","Mar 5","2027-03-05","5 March"],"expect_tools":["search_mail","read_mail","find_my_files","read_found_file"]}

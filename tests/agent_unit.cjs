@@ -450,5 +450,33 @@ const results = e => e.filter(x => x.type === 'tool').map(x => x.result);
     assert.ok(t && t.files && t.files.some(f => /Household Budget 2019/.test(f.path)) && t.files.every(f => f.path && f.modified), 'found files reach the app');
   }
 
+  // "Did my return hit my card?": the tools come on, the prompt asks for both proofs, the email
+  // reaches the app for its mail card, and the statement line can be read.
+  {
+    const { PERSONAL_CUE } = require('../web/agent.js');
+    for (const t of ['Did my return hit my card?', 'Has my deposit cleared?', 'Did they pay me back?'])
+      assert.ok(PERSONAL_CUE.test(t), 'should offer personal tools: ' + t);
+    assert.ok(!PERSONAL_CUE.test('How do I return a value from a function?'), 'code questions stay plain');
+    const events = [];
+    fakeModel([
+      [['search_mail', { query: 'refund' }]], [['read_mail', { id: '1003' }]],
+      [['find_my_files', { query: '4417' }]], [['read_found_file', { path: '~/Documents/Finance/Statements/Visa 4417 activity 2027-03-07.csv' }]],
+      'Yes: Trailhead Outfitters refunded $129.95 on March 2, and it posted on 03/05/2027 as TRAILHEAD OUTFITTERS CREDIT, -129.95.',
+    ]);
+    const m = new Agent({ baseUrl: 'http://x', personal: nodePersonal(fixture, '2027-03-08'), today: '2027-03-08', onEvent: e => events.push(e) });
+    m.reset('chat', '');
+    await m.send('Did my return hit my card?');
+    assert.match(m.messages[0].content, /statement line exactly as written/, 'the prompt asks for both proofs');
+    fakeModel(['ok']);
+    const plain = new Agent({ baseUrl: 'http://x', personal: nodePersonal(fixture, '2027-03-08'), today: '2027-03-08' });
+    plain.reset('chat', '');
+    await plain.send('where did I save my resume?');
+    assert.ok(!/statement line exactly as written/.test(plain.messages[0].content), 'other questions keep the shorter prompt');
+    const mail = events.find(e => e.type === 'tool' && e.name === 'read_mail');
+    assert.ok(mail && mail.mail && mail.mail.id === '1003' && /129\.95/.test(mail.mail.body) && /Trailhead/.test(mail.mail.from), 'the email reaches the app for its card');
+    const line = events.find(e => e.type === 'tool' && e.name === 'read_found_file');
+    assert.ok(line && line.ok && /TRAILHEAD OUTFITTERS CREDIT,-129\.95/.test(line.result), 'the statement line is read');
+  }
+
   console.log('agent_unit: all checks passed');
 })().catch(e => { console.error(e); process.exit(1); });
