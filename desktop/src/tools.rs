@@ -198,9 +198,12 @@ impl Tools {
 
     /// git that cannot run anything else, even in a hostile repo: no pager, hooks, fsmonitor,
     /// system config or prompts, and it never looks above the project folder for a repo.
-    pub fn git(&self, args: &[String], timeout: f64) -> Run {
+    pub fn git(&self, args: &[String], timeout: f64) -> Run { self.git_env(args, timeout, &[]) }
+
+    fn git_env(&self, args: &[String], timeout: f64, extra: &[(&str, String)]) -> Run {
         let root = self.root.as_ref().unwrap();
         let mut env: Vec<(String, String)> = std::env::vars().filter(|(k, _)| !k.starts_with("GIT_")).collect();
+        for (k, v) in extra { env.push((k.to_string(), v.clone())); }
         for (k, v) in [("GIT_PAGER", "cat"), ("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_TERMINAL_PROMPT", "0"), ("GIT_OPTIONAL_LOCKS", "0")] { env.push((k.into(), v.into())); }
         env.push(("GIT_CEILING_DIRECTORIES".into(), root.parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default()));
         // A repo's own config can name programs git runs: hooks, fsmonitor, and the signature
@@ -388,6 +391,78 @@ impl Tools {
     }
 }
 
+/// Where checkpoints live: a ref of swper's own. Not a branch, tag or stash, so the person's
+/// branch, staging area and history are never touched, and `git log` doesn't show them.
+pub const CHECKPOINTS: &str = "refs/swper/checkpoints";
+
+impl Tools {
+    fn g(&self, args: &[&str], index: &Path) -> Result<String, String> {
+        let a: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let r = self.git_env(&a, 60.0, &[("GIT_INDEX_FILE", index.to_string_lossy().to_string())]);
+        if r.code == 0 { Ok(r.output.trim().to_string()) } else { Err(r.output.trim().to_string()) }
+    }
+
+    /// The project as it is now (tracked and new files, minus .gitignore'd ones) as a tree, using
+    /// an index of its own, so the person's staging area is left alone.
+    fn tree_now(&self, index: &Path) -> Result<String, String> {
+        if self.g(&["rev-parse", "--verify", "-q", "HEAD"], index).is_ok() { self.g(&["read-tree", "HEAD"], index)?; }
+        self.g(&["add", "-A", "--", "."], index)?;
+        self.g(&["write-tree"], index)
+    }
+
+    fn temp_index(&self) -> PathBuf {
+        std::env::temp_dir().join(format!("swper-index-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)))
+    }
+
+    /// Saves the project as a checkpoint (after a build or test passed). Nothing new if nothing changed.
+    pub fn checkpoint(&self, label: &str) -> Result<Value, String> {
+        self.root()?;
+        let index = self.temp_index();
+        let r = (|| {
+            if self.g(&["rev-parse", "--is-inside-work-tree"], &index).ok().as_deref() != Some("true") { return Err("Not a git project.".to_string()); }
+            let tree = self.tree_now(&index)?;
+            let parent = self.g(&["rev-parse", "--verify", "-q", CHECKPOINTS], &index).ok();
+            if let Some(p) = &parent {
+                if self.g(&["rev-parse", &format!("{p}^{{tree}}")], &index).ok().as_deref() == Some(tree.as_str()) {
+                    return Ok(json!({"id": p, "new": false}));
+                }
+            }
+            let base = parent.clone().or_else(|| self.g(&["rev-parse", "--verify", "-q", "HEAD"], &index).ok());
+            let mut args = vec!["-c", "user.name=swper", "-c", "user.email=swper@localhost", "commit-tree", tree.as_str(), "-m", label];
+            if let Some(b) = &base { args.extend(["-p", b.as_str()]); }
+            let id = self.g(&args, &index)?;
+            self.g(&["update-ref", CHECKPOINTS, &id], &index)?;
+            Ok(json!({"id": id, "new": true}))
+        })();
+        let _ = std::fs::remove_file(&index);
+        r
+    }
+
+    /// Puts the project's files back as they were at a checkpoint. First saves how they are now,
+    /// so going back can be undone too. Files made since are removed; .gitignore'd files stay.
+    pub fn checkpoint_restore(&self, id: &str) -> Result<Value, String> {
+        let root = self.root()?.to_path_buf();
+        if !regex::Regex::new(r"^[0-9a-f]{40,64}$").unwrap().is_match(id) { return Err("Not a checkpoint.".into()); }
+        let index = self.temp_index();
+        let r = (|| {
+            // Only swper's own checkpoints, nothing else in the repo.
+            self.g(&["merge-base", "--is-ancestor", id, CHECKPOINTS], &index).map_err(|_| "Not one of swper's checkpoints.".to_string())?;
+            let before = self.checkpoint("Before going back")?;
+            let now = self.tree_now(&index)?;
+            let added = self.g(&["diff-tree", "-r", "--name-only", "--no-renames", "--diff-filter=A", id, &now], &index)?;
+            for f in added.lines().filter(|l| !l.is_empty()) {
+                let p = root.join(f);
+                if p.starts_with(&root) && !f.split('/').any(|c| c == "..") { let _ = std::fs::remove_file(&p); }
+            }
+            self.g(&["read-tree", id], &index)?;
+            self.g(&["checkout-index", "-a", "-f"], &index)?;
+            Ok(json!({"restored": id, "undo": before["id"]}))
+        })();
+        let _ = std::fs::remove_file(&index);
+        r
+    }
+}
+
 /// Signs that the sandbox (not the code) stopped a command.
 pub fn sandbox_blocked(output: &str) -> bool {
     regex::Regex::new(r"(?i)operation not permitted|unable to load the service index|could not resolve host|nodename nor servname|network is unreachable|failed to (download|fetch)|getaddrinfo|ENOTFOUND|EAI_AGAIN|read-only file system|deny\(1\)").unwrap().is_match(output)
@@ -396,6 +471,35 @@ pub fn sandbox_blocked(output: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkpoints_leave_the_branch_alone_and_go_back() {
+        let (root, t) = project();
+        let git = |a: &[&str]| { let r = t.git(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>(), 30.0); assert_eq!(r.code, 0, "{a:?}: {}", r.output); r.output };
+        git(&["init", "-q"]); git(&["-c", "user.name=t", "-c", "user.email=t@t", "add", "-A"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "start"]);
+        let head = git(&["rev-parse", "HEAD"]);
+        std::fs::write(root.join("src/app.js"), "const answer = 43;\n").unwrap();
+        std::fs::write(root.join("src/new.js"), "ok\n").unwrap();
+        let c1 = t.checkpoint("tests passed").unwrap();
+        assert_eq!(c1["new"], true);
+        assert_eq!(t.checkpoint("again").unwrap()["new"], false, "nothing changed, nothing new");
+        assert_eq!(git(&["rev-parse", "HEAD"]), head, "the branch is untouched");
+        assert_eq!(git(&["status", "--porcelain"]).lines().count(), 2, "the staging area is untouched");
+        assert!(git(&["branch", "--list"]).lines().count() == 1 && git(&["stash", "list"]).is_empty());
+        // Then it breaks things, and makes another file.
+        std::fs::write(root.join("src/app.js"), "broken(\n").unwrap();
+        std::fs::write(root.join("src/junk.js"), "x\n").unwrap();
+        let back = t.checkpoint_restore(c1["id"].as_str().unwrap()).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("src/app.js")).unwrap(), "const answer = 43;\n");
+        assert!(root.join("src/new.js").exists() && !root.join("src/junk.js").exists());
+        // And going back can be undone.
+        t.checkpoint_restore(back["undo"].as_str().unwrap()).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("src/app.js")).unwrap(), "broken(\n");
+        assert!(root.join("src/junk.js").exists());
+        assert!(t.checkpoint_restore(&head.trim().to_string()).is_ok(), "HEAD is an ancestor of the checkpoints, fine");
+        assert!(t.checkpoint_restore("0123456789012345678901234567890123456789").is_err());
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

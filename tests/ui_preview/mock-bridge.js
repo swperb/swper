@@ -87,6 +87,8 @@
     pairStart: () => new Promise(r => setTimeout(() => r({ name: 'BIGRIG' }), 600)),
     pairFinish: a => new Promise((r, x) => setTimeout(() => String(a.code).replace(/\D/g, '') === '482913' ? (paired = true, r({ name: 'BIGRIG' })) : x(new Error("That code didn't match the one on BIGRIG.")), 600)),
     pairDecline: () => true,
+    checkpoint: a => { console.log('checkpoint', a.label); return { id: 'c'.repeat(40), new: true }; },
+    checkpointRestore: a => { console.log('restore', a.id); return { restored: a.id, undo: 'd'.repeat(40) }; },
     forgetPaired: () => { paired = false; return true; },
     // The quick bar (index.html?bar=1) and the menu-bar item: only logged here.
     activity: a => { console.log('activity', JSON.stringify(a)); return true; },

@@ -610,7 +610,7 @@ async fn swper(app: AppHandle, host: State<'_, Host>, op: String, args: Option<V
         }
 
         // ---- project tools, off the main thread ----
-        "list" | "read" | "write" | "search" | "find" | "git" | "run" => {
+        "list" | "read" | "write" | "search" | "find" | "git" | "run" | "checkpoint" | "checkpointRestore" => {
             // Tools of the overnight job (its worktree, low priority) when the page says job: true.
             let t = if a.get("job").and_then(|v| v.as_bool()) == Some(true) {
                 let j = host.job.lock().unwrap();
@@ -632,6 +632,8 @@ async fn swper(app: AppHandle, host: State<'_, Host>, op: String, args: Option<V
                             .map(|v| v.iter().map(|x| x.as_str().map(String::from).unwrap_or_else(|| x.to_string())).collect()).unwrap_or_default();
                         t.git_tool(s(&a, "command").unwrap_or(""), &args)
                     }
+                    "checkpoint" => t.checkpoint(s(&a, "label").unwrap_or("A check passed")),
+                    "checkpointRestore" => t.checkpoint_restore(s(&a, "id").unwrap_or("")),
                     // A project check the page ran without asking: always in the sandbox.
                     _ if a.get("sandbox").and_then(|v| v.as_bool()) == Some(true) => t.run_sandboxed(s(&a, "command").unwrap_or(""), a.get("timeout").and_then(|v| v.as_f64()).unwrap_or(120.0)),
                     _ => t.run(s(&a, "command").unwrap_or(""), a.get("timeout").and_then(|v| v.as_f64()).unwrap_or(120.0)),

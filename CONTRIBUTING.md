@@ -57,6 +57,12 @@ Found a security problem? Report it privately: see [SECURITY.md](SECURITY.md).
   normally. `swift build`/`swift test` get `--disable-sandbox` inside it, since SwiftPM's own sandbox
   can't nest and swper's is stricter. Windows and Linux have no sandbox yet, so there the checks ask
   like any command.
+- Each time a check passes, the project's files are saved as a checkpoint under
+  `refs/swper/checkpoints` (`Tools::checkpoint`, with an index of its own): not a branch, commit
+  on the person's branch, or stash, so their history and staging area are untouched. When the
+  repair rounds run out, one card offers "Go back to the version that passed at 2:14";
+  `checkpoint_restore` first saves how things are now, so going back has an Undo. Git projects
+  only; `git update-ref -d refs/swper/checkpoints` removes them all.
 - When a check fails, the model gets only the lines that matter (errors with file:line, failed tests and their assertions, de-duplicated and capped, `errorLines`); the person still sees the whole log. After 5 rounds of fixes that don't make it pass, swper stops changing files and says what's left. New work across several files (a build request in an empty folder, or "from scratch") starts with a short PLAN.md; that instruction is in the prompt only for such tasks.
 - The git tool is read-only (status, diff, log, show, blame). It refuses options that write files or reach outside the folder. It turns itself off in repos whose own settings could run commands, and it never calls git on Macs without developer tools.
 - File edits show a diff with an Undo button.

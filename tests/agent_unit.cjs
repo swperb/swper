@@ -617,6 +617,14 @@ const results = e => e.filter(x => x.type === 'tool').map(x => x.result);
     assert.ok(evs.some(e => e.type === 'notice' && /rounds of fixes/.test(e.text)), 'the person is told in one line');
     const ck = evs.filter(e => e.type === 'tool' && e.check)[0].check;
     assert.ok(ck.kind === 'build' && !ck.ok && ck.errors === 1, 'the build result for the status line');
+    assert.strictEqual(evs.filter(e => e.type === 'repair_stop').length, 1, 'one repair_stop, for the go-back card');
+    assert.ok(!evs.some(e => e.type === 'green'), 'never green while it fails');
+    // A passing check is green (the app saves a checkpoint).
+    const ev3 = [];
+    fakeModel([[['run_command', { command: 'dotnet build' }]], 'Built.']);
+    const g = new Agent({ baseUrl: 'http://x', tools: { ...t3, run: async () => ({ code: 0, output: 'Build succeeded.' }) }, onEvent: e => ev3.push(e) });
+    g.reset('coder', 'demo'); await g.send('build it');
+    assert.deepStrictEqual(ev3.filter(e => e.type === 'green').map(e => e.command), ['dotnet build'], 'green once, with its command');
   }
 
   {

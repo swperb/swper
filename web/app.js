@@ -261,6 +261,8 @@
     switch (e.type) {
       case 'turn_start': thinking(true); break;   // until words or a step arrive
       case 'struggling': offerMidTask(); break;
+      case 'green': saveCheckpoint(e.command); break;
+      case 'repair_stop': offerGoBack(); break;
       case 'reasoning':
         if (!cur.live && !(cur.group && cur.group.classList.contains('running'))) thinking(true);
         break;
@@ -897,6 +899,41 @@
       $('log').appendChild(box); scrollDown(); yes.focus();
     });
   }
+  // Checkpoints: each time the project's build or tests pass, the files are saved under swper's
+  // own git ref (tools.rs, refs/swper/checkpoints): no branch, commit or stash of the person's.
+  // When repairs stop without a pass, one card offers the last version that worked. Going back
+  // is undoable. Git projects only; anything else just has no card.
+  async function saveCheckpoint(command) {
+    if (!state.project) return;
+    try {
+      const r = await call('checkpoint', { label: `${command || 'A check'} passed` });
+      if (r && r.id) state.checkpoint = { id: r.id, at: Date.now(), project: state.project.name };
+    } catch (_) {}
+  }
+  function offerGoBack() {
+    const c = state.checkpoint;
+    if (!c || !cur || !state.project || c.project !== state.project.name) return;
+    const at = new Date(c.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    const box = el('div', 'card handoff', `<h3>Go back to the version that passed at ${esc(at)}?</h3><p>Your files go back to how they were then. Your branch and commits aren't touched, and you can undo this.</p>`);
+    const row = el('div', 'actions');
+    const done = html => { row.remove(); box.appendChild(el('p', 'answered', html)); box.classList.add('done'); };
+    const back = el('button', 'btn primary', 'Go back'), keep = el('button', 'btn', 'Keep these changes');
+    back.onclick = async () => {
+      back.disabled = keep.disabled = true;
+      try {
+        const r = await call('checkpointRestore', { id: c.id });
+        done(`Back to the version from ${esc(at)}.`);
+        const undo = el('button', 'btn', 'Undo');
+        undo.onclick = async () => { undo.disabled = true; try { await call('checkpointRestore', { id: r.undo }); undo.replaceWith(el('span', 'hint', 'Undone: the changes are back.')); } catch (err) { undo.replaceWith(el('span', 'err', esc(err.message))); } };
+        box.appendChild(undo);
+      } catch (err) { done(esc('Could not go back: ' + err.message)); }
+      scrollDown();
+    };
+    keep.onclick = () => done('Kept the changes.');
+    row.append(back, keep); box.appendChild(row);
+    cur.root.appendChild(box); scrollDown();
+  }
+
   // Mid-task: this computer keeps failing at the same thing, or the task runs long. If a stronger
   // computer of the person's is around, offer it without stopping: a yes takes effect at the next
   // step, with the whole conversation so far. Once per chat.

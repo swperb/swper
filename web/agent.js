@@ -944,7 +944,7 @@
           let a = {}; try { a = c.args ? JSON.parse(c.args) : {}; } catch (_) {}
           if (c.name === 'run_command' && this.lastRun && this.lastRun.check) {
             lastCheck = String(a.command).slice(0, 200); changedSince.clear();
-            if (this.lastRun.ok) { failing = false; rounds = 0; }
+            if (this.lastRun.ok) { failing = false; rounds = 0; this.emit({ type: 'green', command: lastCheck }); }
             else {
               if (failing && editedSinceFail) rounds++;
               failing = true; editedSinceFail = false;
@@ -952,6 +952,7 @@
                 this.repairStop = true;
                 out += `\n\n[swper note: ${rounds} rounds of fixes and the check still fails. Stop changing files now. Tell the person plainly what still fails (the errors above), what you tried, and what you think is left to do.]`;
                 this.emit({ type: 'notice', text: `${rounds} rounds of fixes didn't make the check pass, so swper stopped to tell you what's left.` });
+                this.emit({ type: 'repair_stop', command: lastCheck });
               }
             }
           }
