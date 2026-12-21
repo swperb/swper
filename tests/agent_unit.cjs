@@ -176,6 +176,16 @@ const results = e => e.filter(x => x.type === 'tool').map(x => x.result);
     // "Offline" isn't "isolated": project mode says run_command reaches other installed tools.
     assert.match(systemPrompt('coder', 'x', '2026-12-20'), /claude -p/);
     assert.ok(!systemPrompt('chat', '', '2026-12-20', []).includes('claude -p'), 'plain chat has no commands to run');
+    // Opened on swper's own source, the prompt says this is its harness and how to change it.
+    const { SELF_SOURCE } = require('../web/agent.js');
+    assert.ok(systemPrompt('coder', 'x', '2026-12-20', [], { selfSource: true }).includes(SELF_SOURCE));
+    assert.ok(!systemPrompt('coder', 'x', '2026-12-20').includes(SELF_SOURCE), 'other projects: just where swper\'s source is');
+    for (const [files, want] of [[['scripts/self_build.sh', 'web/agent.js'], true], [['web/agent.js'], false]]) {
+      const s = new Agent({ baseUrl: 'http://x', today: '2026-12-20', tools: { read: async p => { if (files.includes(p)) return 'x'; throw new Error('missing'); } } });
+      s.reset('coder', 'x');
+      await s.loadMemory(); s.refreshSystem();
+      assert.equal(s.messages[0].content.includes(SELF_SOURCE), want, 'self-source detection: ' + files.join(','));
+    }
     const seen = [];
     const a = new Agent({ today: '2026-12-20' });
     a.complete = async () => { seen.push(a.messages[0].content); return { content: 'ok', toolCalls: [] }; };

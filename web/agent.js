@@ -376,6 +376,13 @@
       : 'What was it about, or who was it from? A word or two is enough, like "lease" or "taxes".';
   }
 
+  // When the open project is swper's own source: the model is looking at its own harness.
+  const SELF_SOURCE =
+    `This project is swper's own source code: your harness. web/agent.js holds your system prompt (systemPrompt) and your tool definitions (CODER_TOOLS) and carries out your tool calls; desktop/src/tools.rs is the app's side of the tools. ` +
+    `When asked to change how you behave, teach yourself something or add a tool, do it here as a normal code change; never say you can't change your own harness. ` +
+    `Check it with scripts/self_build.sh check (and node tests/agent_unit.cjs), then build a test app with scripts/self_build.sh. ` +
+    `The change takes effect once the person runs scripts/self_promote.sh try (or install) in Terminal; you never run that script, so end by telling them to.`;
+
   const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   function systemPrompt(mode, projectName, today, personal, o = {}) {
     const d = new Date(String(today) + 'T12:00:00Z');
@@ -401,7 +408,8 @@
     return common + `\n\nThe user has opened a project folder named "${projectName}". You can use tools to look at and change files in it and to run commands there.\n` +
       `"Offline" means your own model runs here without the internet; it does not mean you are cut off from this computer. run_command runs any program installed here, as the person could in Terminal: other command-line tools, including other AI assistants such as Claude Code (claude -p "question"). ` +
       `When asked to use one, check it is installed (command -v NAME) and use it; don't say you can't. Before running a command that sends anything off this computer (Claude Code sends the prompt and the files it reads to Anthropic), say so in one sentence. ` +
-      `You can't change your own built-in tools, but you can save how to do something for later tasks here with record_decision, and swper's own code can be changed like any project (the person opens a copy of its source and uses Improve swper or scripts/self_build.sh).\n` +
+      `Your harness (this prompt, your tools, the app) is swper's code, not something fixed: changing it is ordinary code work in a copy of swper's source. Only your model weights never change. To remember how to do something in this project, save it with record_decision.\n` +
+      (o.selfSource ? SELF_SOURCE + '\n' : `To change swper itself, the person opens a copy of swper's source (${SOURCE_URL}) as the project.\n`) +
       `How to work:\n` +
       `0. For a task with several steps, first send your plan with update_plan: short steps of at most 7 words, the first in_progress, the rest pending. Call update_plan with advance: true as each step finishes, and send the list again if the plan changes. Tick every step before your final summary. Skip the list for a question or a one-step change.\n` +
       `   Keep the person informed as you go: before each new group of steps, write one short plain sentence saying what you are about to do and why (for example "The test expects 5; reading calc.py to see what add returns."). One sentence, not a list, and don't repeat what you already said.\n` +
@@ -500,6 +508,7 @@
       this.reads = {};
       this.maxSteps = this.maxStepsOpt || (mode === 'coder' ? 60 : 25);
       this.plan = [];              // the task list the person sees (update_plan)
+      this.selfSource = false;     // the project is swper's own source (loadMemory)
       this.memory = '';            // the project's decisions and lessons (.swper/), read at each task
       this.inbox = [];             // messages the person sent while swper was working (queue)
     }
@@ -909,6 +918,9 @@
     // The project's own memory: decisions the person made and lessons from earlier hard tasks.
     // Both are plain files in the project (.swper/), so the person can read, edit or delete them.
     async loadMemory() {
+      // Is the open project swper's own source (see SELF_SOURCE)?
+      this.selfSource = false;
+      try { await this.tools.read('scripts/self_build.sh'); await this.tools.read('web/agent.js'); this.selfSource = true; } catch (_) {}
       const parts = [];
       let foreign = false;
       for (const [file, title] of [[DECISIONS_PATH, 'Decisions made for this project (follow them unless the person changes them)'], [LESSONS_PATH, 'Lessons from earlier tasks in this project (what made them slow, and what to do instead)']]) {
@@ -953,7 +965,7 @@
     // After trimming, the system message also lists the working notes in one place. (They are in
     // the conversation too, inside the note calls, which trimming never removes.)
     refreshSystem() {
-      let sys = systemPrompt(this.mode, this.projectName, this.today, this.toolList(), { aboutProjects: this.projectsOn, firstRun: this.firstRun });
+      let sys = systemPrompt(this.mode, this.projectName, this.today, this.toolList(), { aboutProjects: this.projectsOn, firstRun: this.firstRun, selfSource: this.selfSource });
       if (this.mode === 'coder' && this.memory) sys += '\n\n' + this.memory;
       if (this.notes.length) sys += '\n\nYour working notes for this task (kept even when old tool output is removed):\n' + this.notes.map(n => '- ' + n).join('\n');
       this.messages[0] = { role: 'system', content: sys };
@@ -1000,7 +1012,7 @@
     return `swper-${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}-${tail}`;
   }
 
-  const api = { Agent, vagueFind, FIRST_RUN, applyPlan, planSummary, taskTrace, DECISIONS_PATH, LESSONS_PATH, MAIL_CUE, wantsMail, PROJECT_CUE, wantsProject, ABOUT_PROJECTS, exportChat, chatId, attachedMessage, CODER_TOOLS, PERSONAL_TOOLS, PERSONAL_CUE, coderTools, personalTools, systemPrompt, clip, numbered, outline, formatEvents };
+  const api = { Agent, vagueFind, FIRST_RUN, applyPlan, planSummary, taskTrace, DECISIONS_PATH, LESSONS_PATH, MAIL_CUE, wantsMail, PROJECT_CUE, wantsProject, ABOUT_PROJECTS, SELF_SOURCE, exportChat, chatId, attachedMessage, CODER_TOOLS, PERSONAL_TOOLS, PERSONAL_CUE, coderTools, personalTools, systemPrompt, clip, numbered, outline, formatEvents };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.SwperAgent = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
