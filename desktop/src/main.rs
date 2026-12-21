@@ -3,6 +3,7 @@
 // what is ported so far.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod access;
 mod calendar;
 mod chats;
 mod custom;
@@ -20,6 +21,7 @@ mod proc;
 mod report;
 mod personal;
 mod server;
+mod sheets;
 mod tools;
 mod updater;
 
@@ -365,6 +367,19 @@ fn project(p: &PathBuf) -> Value {
 
 #[tauri::command]
 async fn swper(app: AppHandle, host: State<'_, Host>, op: String, args: Option<Value>) -> Result<Value, String> {
+    // Every look at the person's own files, mail and calendar goes in the local access log (access.rs).
+    const PERSONAL_OPS: [&str; 7] = ["findMyFiles", "readFoundFile", "foundFile", "searchMail", "readMail", "foundMail", "calendar"];
+    if !PERSONAL_OPS.contains(&op.as_str()) || (op == "foundFile" && args.as_ref().and_then(|a| a.get("action")).and_then(|v| v.as_str()) == Some("thumb")) {
+        return swper_op(app, host, op, args).await;
+    }
+    let a = args.clone().unwrap_or(Value::Null);
+    let r = swper_op(app, host, op.clone(), args).await;
+    let line = access::describe(&op, &a, &r);
+    access::record(&line, r.is_ok());
+    r
+}
+
+async fn swper_op(app: AppHandle, host: State<'_, Host>, op: String, args: Option<Value>) -> Result<Value, String> {
     let a = args.unwrap_or(Value::Null);
     match op.as_str() {
         // ---- start-up and the model ----
@@ -566,6 +581,12 @@ async fn swper(app: AppHandle, host: State<'_, Host>, op: String, args: Option<V
         "foundFile" => {
             let a2 = a.clone();
             tauri::async_runtime::spawn_blocking(move || PERSONAL.found_file(s(&a2, "path").unwrap_or(""), s(&a2, "action").unwrap_or("")))
+                .await.map_err(|e| e.to_string())?
+        }
+        "showAccessLog" => access::reveal(),
+        "foundMail" => {
+            let a2 = a.clone();
+            tauri::async_runtime::spawn_blocking(move || PERSONAL.found_mail(s(&a2, "id").unwrap_or(""), s(&a2, "action").unwrap_or("")))
                 .await.map_err(|e| e.to_string())?
         }
         "findMyFiles" | "readFoundFile" | "searchMail" | "readMail" => {

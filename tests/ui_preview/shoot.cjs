@@ -24,6 +24,7 @@ const SHOTS = [
   { name: 'found', screen: '', ask: 'where is my lease?', until: 'done' },
   { name: 'not-found', screen: '', ask: 'find my car insurance policy', until: 'done' },
   { name: 'vague', screen: '', ask: 'find my photo', until: 'ask' },
+  { name: 'refund-on-card', screen: '', ask: 'Did my return for the hiking boots hit my card yet?', until: 'done' },
 ];
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));

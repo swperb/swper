@@ -46,7 +46,9 @@ files, photos) and freedom; everyday users want a box that just answers. It's th
 
 **Next day: one magic question, end to end.** "Did my return hit my card?" It answers from a
 read-only mail connection plus a folder of card statements, on the 9B, with the exact email and
-statement line it used as proof.
+statement line it used as proof. *Working (2026-12-21):* it reads card statements as PDF (scans
+too), CSV or spreadsheet, and shows the email and the statement line as cards under the answer
+(eval `my-refund-on-card`).
 
 **Next week: a few more connections, and real people.**
 - Two or three more read-only connections (files, photos, a statements folder), behind one
@@ -97,7 +99,7 @@ work, at home, privately, quietly and for free. In order:
 ## v0.2
 - **Skills you build by asking.** Describe a skill in plain words ("how we write invoices", "how to run this project's tests"). swper drafts a short instruction card, the person reviews and saves it, and it loads only when a request matches. Offline. Stored as plain files the person can read and edit.
 - **Saved chats.** Kept on the machine only.
-- **Spreadsheets.** Read .xlsx and .numbers directly, not just CSV.
+- **Spreadsheets.** .xlsx, .ods and .numbers (on a Mac with Numbers) are now read directly, and scanned PDFs from their page images. Old .xls is next.
 - **Windows build** for NVIDIA GPUs (the agent loop and test harness already run on Windows), using the installer design in [INSTALL-DESIGN.md](INSTALL-DESIGN.md).
 
 ## Sets itself up for any machine, like Windows
@@ -162,7 +164,7 @@ small model finishes the task, and swper tunes itself to whatever it lands on.
 - **Tools you build by asking.** The person describes a tool, swper writes a small MCP server, shows the code, and runs it only after approval, in a restricted sandbox. Last, because it's the most powerful and the riskiest.
 - **Bigger models on bigger hardware** (16 GB+ GPUs), so swper can handle a full day of work on a large codebase.
 - **Distillation.** A larger Qwen teaches a smaller one, for faster, better small models (check each Qwen release's license first).
-- **swper for Business.** Managed installs, admin policies, local audit logs, a shared team model server, support. Personal use stays free.
+- **swper for Business.** Managed installs, admin policies, collected audit logs, a shared team model server, support. Personal use stays free. Already there: each computer's own access log and [COMPLIANCE.md](COMPLIANCE.md).
 
 ## How "good enough" is measured
 - `tests/run_evals.cjs`: everyday tasks (see [EVAL.md](EVAL.md)).

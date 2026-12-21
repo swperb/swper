@@ -40,7 +40,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>, auto_update: bool) -> tauri::Result
         &PredefinedMenuItem::minimize(app, None)?, &PredefinedMenuItem::maximize(app, Some("Zoom"))?,
         &sep()?, &PredefinedMenuItem::close_window(app, None)?,
     ])?;
-    let help = Submenu::with_items(app, "Help", true, &[&item("report", "Report a Problem…", None)?])?;
+    let help = Submenu::with_items(app, "Help", true, &[&item("report", "Report a Problem…", None)?, &item("accessLog", "Show Access Log", None)?])?;
     Menu::with_items(app, &[&swper, &edit, &chat, &window, &help])
 }
 
@@ -51,6 +51,7 @@ pub fn on_event(app: &AppHandle, e: MenuEvent) {
         "autoUpdate" => { if let Some(u) = crate::UPDATER.get() { u.set_automatic(!u.automatic()); } }
         // Developer Mode (custom.rs). Turning it on goes through the page, which opens swper's copy
         // as the project. Turning it off works without the page, in case the person's copy can't start.
+        "accessLog" => { let _ = crate::access::reveal(); }
         "devMode" if crate::custom::on() => {
             let _ = crate::customize(app, false);
             if let Some(w) = app.get_webview_window("main") { let _ = w.eval("window.swperBeforeReload && window.swperBeforeReload(); location.reload()"); }

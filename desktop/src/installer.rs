@@ -159,13 +159,20 @@ impl Installer {
 
     pub fn installed(&self, e: &Expected) -> Option<PathBuf> { installed_in(&self.dir, e) }
 
-    /// A copy of the model shipped with the app: a ".model" folder next to it, or (Mac) on a
-    /// mounted read-only volume, which is how swper's disk image carries it.
+    /// A copy of the model already on this computer or a drive plugged into it, so a slow or
+    /// missing internet connection isn't needed: a ".model" folder next to the app, or (Mac) on
+    /// a mounted read-only volume, which is how swper's disk image carries it; or the model file
+    /// itself in Downloads or at the top of a USB stick or other drive (copied there from any
+    /// computer with a good connection). Only a file of exactly the pinned size is taken, and the
+    /// copy is refused unless its SHA-256 matches too.
     pub fn find_source(&self, e: &Expected) -> Option<PathBuf> {
         let exe = std::env::current_exe().ok()?;
-        let mut places: Vec<PathBuf> = exe.ancestors().skip(1).take(4).map(Path::to_path_buf).collect();
-        places.extend(read_only_volumes());
-        places.into_iter().map(|p| p.join(".model").join(&e.file)).find(|f| size(f) == Some(e.bytes))
+        let mut places: Vec<PathBuf> = exe.ancestors().skip(1).take(4).map(|p| p.join(".model")).collect();
+        places.extend(read_only_volumes().into_iter().map(|p| p.join(".model")));
+        let home = crate::paths::home();
+        places.push(home.join("Downloads"));
+        for d in drives() { places.push(d.join(".model")); places.push(d.join("swper")); places.push(d); }
+        first_of_size(places, e)
     }
 
     /// The small model, ready to use (copying it first if needed), or None.
@@ -219,7 +226,7 @@ impl Installer {
             }
             self.set("waiting", if cfg!(target_os = "macos") {
                 "swper needs one more file from its disk image. Double-click swper's disk image (the .dmg file, usually in Downloads) to open it again. swper will carry on by itself."
-            } else { "swper can't find its model file and has no address to download it from." }, 0.0, background);
+            } else { "swper can't find its model file and has no address to download it from. Put the file in Downloads or on a USB stick, and swper carries on by itself." }, 0.0, background);
             std::thread::sleep(Duration::from_secs(2));
         }
     }
@@ -300,7 +307,8 @@ impl Installer {
             }
             Err(msg) => {
                 let _ = msg;
-                self.set("waiting", "swper needs the internet once to finish getting ready. It carries on by itself when this computer is back online.", 0.0, background);
+                self.set("waiting", &format!("swper needs the internet once to finish getting ready. It carries on by itself when this computer is back online, \
+                    or when it finds its model file, {}, in Downloads or on a USB stick plugged into this computer.", e.file), 0.0, background);
                 Download::Retry
             }
         }
@@ -385,6 +393,23 @@ fn free_bytes(dir: &Path) -> Option<u64> {
     { let _ = dir; None }
 }
 
+/// The first place holding the model file at exactly its pinned size.
+fn first_of_size(places: Vec<PathBuf>, e: &Expected) -> Option<PathBuf> {
+    places.into_iter().map(|p| p.join(&e.file)).find(|f| size(f) == Some(e.bytes))
+}
+
+/// Drives plugged into this computer (USB sticks, external disks): /Volumes on a Mac, the drive
+/// letters other than C: on Windows, /media and /run/media on Linux.
+fn drives() -> Vec<PathBuf> {
+    let list = |d: &Path| std::fs::read_dir(d).map(|r| r.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect::<Vec<_>>()).unwrap_or_default();
+    if cfg!(target_os = "macos") { return list(Path::new("/Volumes")); }
+    if cfg!(windows) { return (b'D'..=b'Z').map(|c| PathBuf::from(format!("{}:\\", c as char))).filter(|p| p.exists()).collect(); }
+    let user = std::env::var("USER").unwrap_or_default();
+    let mut out = Vec::new();
+    for base in ["/media".to_string(), format!("/media/{user}"), format!("/run/media/{user}")] { out.extend(list(Path::new(&base))); }
+    out
+}
+
 /// Read-only volumes (Mac): a downloaded disk image always is one.
 fn read_only_volumes() -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]
@@ -400,6 +425,19 @@ fn read_only_volumes() -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_model_brought_on_a_stick_is_found_by_its_exact_size() {
+        let dir = std::env::temp_dir().join(format!("swper-src-{}", std::process::id()));
+        let (a, b) = (dir.join("Downloads"), dir.join("USB"));
+        std::fs::create_dir_all(&a).unwrap(); std::fs::create_dir_all(&b).unwrap();
+        let e = Expected { file: "m.gguf".into(), bytes: 5, sha256: String::new(), url: None };
+        assert_eq!(first_of_size(vec![a.clone(), b.clone()], &e), None);
+        std::fs::write(a.join("m.gguf"), b"1234").unwrap();
+        std::fs::write(b.join("m.gguf"), b"12345").unwrap();
+        assert_eq!(first_of_size(vec![a.clone(), b.clone()], &e), Some(b.join("m.gguf")), "the wrong size is never taken");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn each_machine_gets_the_best_model_it_can_run() {

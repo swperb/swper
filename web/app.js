@@ -33,6 +33,25 @@
     seen: k => { try { return localStorage.getItem('swper.once.' + k) === '1'; } catch (_) { return false; } },
     mark: k => { try { localStorage.setItem('swper.once.' + k, '1'); } catch (_) {} },
   };
+  // The grandma test, measured on this computer and never sent: seconds from swper's first opening
+  // to its first answer about the person's own files, mail or calendar (setup and download
+  // included), and how long that one question took. Shown in Report a Problem, so people in a
+  // user test can share the number by choice.
+  const grandma = {
+    get: k => { try { return localStorage.getItem('swper.grandma.' + k); } catch (_) { return null; } },
+    set: (k, v) => { try { localStorage.setItem('swper.grandma.' + k, String(v)); } catch (_) {} },
+    opened() { if (!this.get('openedAt')) this.set('openedAt', Date.now()); },
+    answered(askedAt) {
+      if (this.get('firstAnswerSeconds') || !this.get('openedAt')) return;
+      const now = Date.now();
+      this.set('firstAnswerSeconds', Math.round((now - +this.get('openedAt')) / 1000));
+      this.set('questionSeconds', Math.round((now - askedAt) / 1000));
+    },
+    line() {
+      const a = this.get('firstAnswerSeconds');
+      return a ? `**Grandma test:** first answer about their own things ${a} s after first opening swper (that question took ${this.get('questionSeconds')} s)` : '**Grandma test:** no answer about their own things yet';
+    },
+  };
   // The first two chats get the first-run guidance (agent.js FIRST_RUN); after that it costs
   // reliability on a small model for nothing.
   function firstRunChat() {
@@ -116,7 +135,7 @@
     const root = el('div', 'msg assistant');
     $('log').appendChild(root);
     cur = { root, group: null, live: null, text: '', thinking: null, counts: { read: 0, change: 0, run: 0 }, edits: [], lastRun: null,
-      found: new Map(), personal: new Set() };
+      found: new Map(), mail: new Map(), read: new Map(), personal: new Set(), askedAt: Date.now() };
     return cur;
   }
   // The live line at the end of the chat while swper works: what it is doing, and for how long.
@@ -271,6 +290,8 @@
         item.done = true; item.ok = e.ok;
         if ((e.name === 'edit_file' || e.name === 'write_file') && e.ok) addOutput(e.args.path);
         if (e.files) for (const f of e.files) cur.found.set(f.path, f);
+        if (e.mail) cur.mail.set(e.mail.id, e.mail);
+        if (e.read) cur.read.set(e.read.path, e.read.text);
         if (['find_my_files', 'calendar_events', 'search_mail'].includes(e.name)) cur.personal.add(e.name);
         showWorking('Thinking');
         const d = [...cur.root.querySelectorAll('details.tool')].find(x => x.dataset.id === e.id) || g.steps.appendChild(el('details', 'tool', `<summary><span>${esc(e.name)}</span><span class="st"></span></summary>`));
@@ -356,6 +377,8 @@
       cur.root.appendChild(bar);
     }
     const named = foundCards();
+    mailCards();
+    if (cur.personal.size) grandma.answered(cur.askedAt);
     privacyLine();
     if (named) nextStep();
     if (state.offerGmailAfter) {
@@ -383,7 +406,15 @@
     const said = [...cur.root.querySelectorAll('.body')].map(b => b.textContent).join(' ').toLowerCase();
     const name = p => base(p).toLowerCase();
     const stem = p => name(p).replace(/\.[a-z0-9]{1,5}$/, '');
-    const named = [...cur.found.values()].filter(f => said.includes(name(f.path)) || (stem(f.path).length > 3 && said.includes(stem(f.path)))).slice(0, 3);
+    // A file counts as named when the answer says its name, or quotes an amount from a line of it
+    // (a statement line): then the card shows that line, as proof.
+    const quoted = new Map();
+    const amounts = (said.match(/\d[\d,]*\.\d\d/g) || []).map(a => a.replace(/,/g, ''));
+    for (const [p, text] of cur.read) {
+      const lines = String(text).split('\n').filter(l => amounts.some(a => l.replace(/,/g, '').includes(a)));
+      if (lines.length && lines.length <= 3) quoted.set(p, lines.map(l => l.trim().replace(/\s{2,}/g, '   ')).join('\n'));
+    }
+    const named = [...cur.found.values()].filter(f => quoted.has(f.path) || said.includes(name(f.path)) || (stem(f.path).length > 3 && said.includes(stem(f.path)))).slice(0, 3);
     if (!named.length) return false;
     // The card shows where it is: in the answer, a path becomes just the file's name.
     const folderOf = p => String(p).replace(/\/[^/]*$/, '');
@@ -396,9 +427,51 @@
       if (d) c.replaceWith(document.createTextNode(plainFolder(folderOf(d.path))));
     }
     const box = el('div', 'found');
-    for (const f of named) box.appendChild(fileCard(f));
+    for (const f of named) box.appendChild(fileCard(f, quoted.get(f.path)));
     cur.root.appendChild(box);
     return true;
+  }
+  // The emails the answer relied on, as cards: who sent it, when, the lines that matter, and one
+  // click to the message in the person's own mail app. Shown, not just described.
+  function mailCards() {
+    if (!cur.mail.size) return;
+    const said = [...cur.root.querySelectorAll('.body')].map(b => b.textContent).join(' ').toLowerCase();
+    const used = [...cur.mail.values()].filter(m => mailNamed(m, said)).slice(-2);
+    if (!used.length) return;
+    const box = el('div', 'found');
+    for (const m of used) box.appendChild(mailCard(m, said));
+    cur.root.appendChild(box);
+  }
+  function mailCard(m, said) {
+    const card = el('div', 'fcard mcard');
+    const when = (d => isNaN(d) ? '' : d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }))(new Date(m.date));
+    const lines = mailLines(m.body, said);
+    const meta = el('div', 'fmeta', `<div class="fname">${esc(m.subject || '(no subject)')}</div>
+      <div class="fwhere">from ${esc(senderName(m.from))}${when ? ' · ' + esc(when) : ''}</div>`);
+    const row = el('div', 'actions');
+    const app = /^g:/.test(m.id) ? 'Gmail' : /^o:/.test(m.id) ? 'Outlook' : 'Mail';
+    const open = el('button', 'btn', `Open in ${app}`);
+    open.onclick = async () => { try { await call('foundMail', { id: m.id, action: 'open' }); } catch (err) { meta.querySelector('.fwhere').textContent = err.message; } };
+    row.append(open); card.append(meta, row);
+    if (lines) card.appendChild(el('blockquote', 'mquote', esc(lines)));
+    return card;
+  }
+  const senderName = f => String(f).replace(/\s*<[^>]*>\s*$/, '').replace(/^"|"$/g, '').trim() || String(f).replace(/[<>]/g, '');
+  // Does the answer lean on this email? Its sender, its subject, or an amount or date only it has.
+  function mailNamed(m, said) {
+    const name = senderName(m.from).toLowerCase(), domain = (String(m.from).match(/@([a-z0-9-]+)\./i) || [])[1];
+    if (name.length > 3 && said.includes(name)) return true;
+    if (domain && domain.length > 3 && said.includes(domain.toLowerCase())) return true;
+    if (m.subject && m.subject.length > 8 && said.includes(m.subject.toLowerCase())) return true;
+    return (said.match(/\$?\d[\d,]*\.\d\d/g) || []).some(a => String(m.body).includes(a.replace(/^\$/, '')));
+  }
+  // Up to two lines of the email that hold what the answer says (an amount it quotes), else its first line.
+  function mailLines(body, said) {
+    const ls = String(body).split(/\n|(?<=[.!?])\s+(?=[A-Z])/).map(l => l.trim()).filter(l => l.length > 2);
+    const nums = said.match(/\d[\d,]*\.\d\d/g) || [];
+    const hit = ls.filter(l => nums.some(n => l.includes(n))).slice(0, 2);
+    const pick = (hit.length ? hit : ls.slice(0, 1)).join(' … ');
+    return pick.length > 280 ? pick.slice(0, 277) + '…' : pick;
   }
   // After the first find: one next step that builds on it.
   function nextStep() {
@@ -410,8 +483,8 @@
       next.appendChild(b); cur.root.appendChild(next);
     }
   }
-  function fileCard(f) {
-    const card = el('div', 'fcard');
+  function fileCard(f, line) {
+    const card = el('div', 'fcard' + (line ? ' mcard' : ''));
     const img = el('img', 'thumb icon'); img.alt = '';
     const where = String(f.path).replace(/^~\//, '').split('/').slice(0, -1).join(' › ') || 'your home folder';
     const when = (d => isNaN(d) ? '' : d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }))(new Date(String(f.modified) + 'T12:00:00'));
@@ -422,18 +495,20 @@
     const act = action => async () => { try { await call('foundFile', { path: f.path, action }); } catch (err) { meta.querySelector('.fwhere').textContent = err.message; } };
     open.onclick = act('open'); show.onclick = act('reveal');
     row.append(open, show); card.append(img, meta, row);
+    if (line) card.appendChild(el('blockquote', 'mquote mono', esc(line)));
     call('foundFile', { path: f.path, action: 'thumb' }).then(src => { if (src) { img.src = src; if (!/^data:image\/png/.test(src) || /\.(jpe?g|png|heic|gif|webp|tiff?)$/i.test(f.path)) img.classList.remove('icon'); } else img.remove(); }).catch(() => img.remove());
     return card;
   }
   // Right after swper first looks through their things: where that happened, once, and true.
-  // Files, calendar and Apple Mail are read on this computer; Gmail comes from Google's servers.
+  // Files, calendar and Apple Mail are read on this computer; Gmail comes from Google's servers,
+  // and the search words go to Google to find it, so that is said plainly.
   function privacyLine() {
     const p = cur.personal;
     if (!p.size) return;
     const gmail = p.has('search_mail') && state.gmail.connected;
     if (gmail && !once.seen('privacy.gmail')) {
       once.mark('privacy.gmail');
-      cur.root.appendChild(el('div', 'notice', 'Your email was read on this computer, not by someone else’s AI.'));
+      cur.root.appendChild(el('div', 'notice', 'swper sent Google only the search words, to find these emails in your Gmail. Your question and this answer stayed on this computer.'));
     } else if (!gmail && !once.seen('privacy.local')) {
       once.mark('privacy.local');
       cur.root.appendChild(el('div', 'notice', 'That search ran on this computer. Nothing was sent anywhere.'));
@@ -663,6 +738,7 @@
 
   // ---------- startup ----------
   async function boot() {
+    grandma.opened();
     document.body.classList.add('loading');
     if (!bridge) { $('bootMsg').textContent = 'This page is part of the swper app. Open swper to use it.'; return; }
     // First launch: the shell copies or downloads what swper needs. The person reads one plain
@@ -903,7 +979,7 @@
         : 'This looks like a question about your email. swper can look in your Gmail if you connect it.';
       box.innerHTML = `<h3>Connect Gmail?</h3><p>${esc(lead)}</p>
         <div class="hint">You sign in to Google in your browser. swper gets read-only access: it can search and read mail, never send, delete or change it.
-        Your mail is read over the internet from Google; what you ask and the answers stay on this computer.</div>
+        To search, swper sends Google the search words it picks from your question, and the emails come back from Google. Your question, and swper's answer, stay on this computer.</div>
         <div class="hint">Gmail is a preview: until Google finishes reviewing swper, only a limited number of people can connect it.
         If Google says the app isn't verified or can't take more users, use Apple Mail for now.</div>`;
       const status = el('div', 'hint');
@@ -1000,7 +1076,7 @@
         if (c.canReport) {
           const title = `[${state.chatId}] ${note.split('\n')[0].slice(0, 80) || 'Problem in a chat'}`;
           const body = [`**Chat ID:** \`${state.chatId}\``, `**swper:** ${c.version || '?'} · ${c.model || '?'} · ${state.project ? 'project' : 'chat'} mode · Gmail ${state.gmail.connected ? 'connected' : 'not connected'}`,
-            `**Computer:** ${c.os || '?'} · ${c.memoryGB || '?'} GB`, '', '### What went wrong', '', note || '(not described)', '',
+            `**Computer:** ${c.os || '?'} · ${c.memoryGB || '?'} GB`, grandma.line(), '', '### What went wrong', '', note || '(not described)', '',
             '### Chat', '', `Saved on the reporter's computer as \`${name}\`. Drag it here to attach it (check it first: it can contain personal email or files).`].join('\n');
           await call('openIssue', { title, body });
           msg += ' The issue is open in your browser: drag the file in, then submit.';
@@ -1436,6 +1512,7 @@
     const has = c.host === 'tauri' && !c.dev;
     $('devBox').classList.toggle('hidden', !has || !c.custom);
     $('devModeItem').classList.toggle('hidden', !has || c.os === 'macos');
+    $('accessLogItem').classList.toggle('hidden', c.host !== 'tauri' || c.os === 'macos');   // the Mac has Help → Show Access Log
     $('devModeItem').textContent = c.custom ? 'Turn off Developer Mode' : 'Developer Mode…';
     $('devMode').checked = !!c.custom;
     const old = c.custom && c.customBase && c.version && c.customBase !== c.version;
@@ -1456,6 +1533,7 @@
     location.reload();
   }
   $('devMode').onchange = () => setDevMode($('devMode').checked);
+  $('accessLogItem').onclick = () => call('showAccessLog').catch(err => alert(err.message));
   $('devModeItem').onclick = async () => {
     $('chatMenu').classList.add('hidden');
     const on = !(state.cfg && state.cfg.custom);

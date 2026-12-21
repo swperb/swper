@@ -238,3 +238,21 @@ answered first, then the 9B, then the 35B-A3B, each switched between turns witho
 waiting, and the two smaller ones were deleted at the end. With the 9B installed and the big model
 missing (a download cut short), the next launch answered with the 9B at once and switched to the
 35B-A3B when it was in place.
+
+## The grandma test, in seconds (added 2026-12-21)
+The pitch promises that someone who isn't technical gets an answer about their own things
+without help. Two numbers measure it:
+
+- **Time to first answer:** seconds from opening swper for the first time (download and setup
+  included) to its first answer that used the person's own files, mail or calendar.
+- **Question time:** how long that one question took, from pressing Enter to the answer.
+
+swper measures both on the person's computer and sends them nowhere (`grandma` in `web/app.js`).
+They appear in **Help → Report a Problem**, which the person reads before choosing to submit, so
+people in the twenty-person test can share them. In the evals, the `first-run-*` and `my-*` tasks
+measure question time on the build Mac; `my-refund-on-card` (the roadmap's "one magic question")
+took 9–30 s on the 9B on 2026-12-21, and passed 8 of 8 runs with the final prompt.
+
+Targets, to be confirmed by the first user tests: first answer within 10 minutes of first opening
+on a 16 GB Mac with an ordinary home connection (the small model answers while the full one
+downloads), and question time under 30 seconds.
