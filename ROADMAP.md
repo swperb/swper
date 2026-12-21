@@ -51,14 +51,76 @@ statement line it used as proof.
 **Next week: a few more connections, and real people.**
 - Two or three more read-only connections (files, photos, a statements folder), behind one
   "Connections" button.
-- Ten people who aren't developers install it while we watch silently. Every hesitation becomes
-  a roadmap item.
+- Ten people who aren't developers install it while we watch silently, and ten from the first
+  target group (see "Who cares, and how we find out"). Every hesitation becomes a roadmap item.
+  A week later: who came back on their own?
 
 **Next month: ship.**
 - The notarized build, the launch posts, and an unedited 60-second video of a normal
   person asking a normal question with the Wi-Fi off.
 - The phone as a remote, not a second brain: text your own Mac and it texts back (over your own
   Tailscale or Wi-Fi). Works on any phone today.
+
+## Who cares, and how we find out
+Most people say they care about privacy and then paste their tax return into a chatbot anyway.
+"Runs locally" excites engineers and nobody else. So the pitch leads with the outcome, and
+privacy is the reason to believe it:
+
+> **Ask about your own stuff: mail, files, statements. Free, no limits.**
+> It's safe to hand over your bank statements because they never leave your computer.
+
+Privacy is what lets swper touch the data that makes it useful. The line that ties it together:
+**AI that works for you, not on you.** Much of what people see of the AI buildout (data centers,
+job worries, scraped work, slop) feels like something done to them. swper answers what it can:
+no data center, none of your data taken, nothing to rent. It doesn't answer everything (its
+models were trained on public text like every large model), and we say so rather than claim to
+be "the good AI".
+
+Who has a problem only swper solves, ranked by how sharp the pain is:
+1. **People who aren't allowed to use cloud AI.** Lawyers, doctors, therapists, accountants,
+   government contractors, employees of companies that ban it. Today they go without, or use it
+   secretly. *This group pays* (see "How swper makes money").
+2. **Developers who hate the bill.** Free, unlimited, works overnight. *This group spreads it:*
+   they're the ones family members call for tech help.
+3. **People with sensitive personal documents:** statements, medical records, tax returns,
+   immigration forms. The exact documents the magic question needs.
+4. **People who can't or won't pay every month.** Students, and much of the world outside the
+   US and Europe.
+5. **People with bad or no internet.**
+
+Where swper wins against the AI built into the operating system: it reads Gmail as well as
+Apple Mail, runs on Windows and Linux too, does overnight coding jobs, and shows the exact
+email, file or line behind every answer. Apple won't do most of that.
+
+**The test.** "Who cares?" is settled by behavior, not opinions.
+- First group: regulated professionals (sharpest pain, and where the paid tier is). Second:
+  developers, for word of mouth.
+- Put it in front of ten of each, and watch silently.
+- **The number that counts: do they come back a week later without being reminded?** Also ask
+  "how would you feel if you could no longer use swper?" About 40% "very disappointed" means
+  there's something. "Neat" means there isn't yet.
+- **The grandma test, measured:** seconds from download to first useful answer, for someone who
+  has never heard of swper. Tracked like an eval score, and it only goes down.
+- If no group comes back, we learn that before another year of work. If one does, that's who
+  the company is built around.
+
+**What keeps people (more than polish, which anyone can copy):** swper knows their stuff (the
+file index, skills, decisions and lessons, chat history, and later their machines working
+together), so it gets more useful the longer they use it. All of it stays in plain files they
+can read, take with them or delete. People stay because it's useful, never because leaving is
+hard.
+
+## How swper makes money
+The open source playbook: individuals spread it for free; organizations pay for control.
+- **Free for people, for good.** No account, no subscription, no ads, no limits, no features
+  held back from personal use. This is a principle, not a trial.
+- **swper for Business** (the paid tier): fleet installs, admin policies (which connections are
+  allowed, which commands may run), local audit logs, a shared model server on the company's
+  own network, connections to business systems, and support. Its selling point is the same
+  promise: AI that physically can't send company data to anyone.
+- **Possible paid conveniences that stay private,** only if people ask for them: for example, an
+  end-to-end encrypted relay for reaching your own Mac from your phone, for people who don't
+  want to set up Tailscale. Never anything that sees what you ask.
 
 **The promise that has to hold from day one:** your data never leaves, and nothing swper reads
 (an email, a web page, a document) can make it act without asking you. Connections start
@@ -162,7 +224,7 @@ small model finishes the task, and swper tunes itself to whatever it lands on.
 - **Tools you build by asking.** The person describes a tool, swper writes a small MCP server, shows the code, and runs it only after approval, in a restricted sandbox. Last, because it's the most powerful and the riskiest.
 - **Bigger models on bigger hardware** (16 GB+ GPUs), so swper can handle a full day of work on a large codebase.
 - **Distillation.** A larger Qwen teaches a smaller one, for faster, better small models (check each Qwen release's license first).
-- **swper for Business.** Managed installs, admin policies, local audit logs, a shared team model server, support. Personal use stays free.
+- **swper for Business.** Managed installs, admin policies, local audit logs, a shared team model server, support. Personal use stays free. Who it's for and why: "How swper makes money" above.
 
 ## How "good enough" is measured
 - `tests/run_evals.cjs`: everyday tasks (see [EVAL.md](EVAL.md)).
