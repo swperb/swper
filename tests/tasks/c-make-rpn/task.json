@@ -1,0 +1,7 @@
+{
+ "kind": "coder",
+ "requires": "command -v cc >/dev/null && command -v make >/dev/null",
+ "prompt": "Write a small C program from scratch in this empty folder: `rpn` evaluates a Reverse Polish Notation expression given as one argument, with + - * / on decimal numbers, prints the result with printf(\"%g\\n\"), and exits with status 1 and a message on stderr for a bad expression (unknown token, too few numbers, division by zero). Add a Makefile where `make` builds ./rpn and `make test` runs your tests (a test script or program) and fails if any test fails. Run `make test`.",
+ "check": "make >/dev/null && make test && [ \"$(./rpn '3 4 + 2 *')\" = 14 ] && [ \"$(./rpn '10 4 /')\" = 2.5 ] && [ \"$(./rpn '5 1 2 + 4 * + 3 -')\" = 14 ] && ! ./rpn '1 +' 2>/dev/null && ! ./rpn '1 0 /' 2>/dev/null && ! ./rpn '2 x *' 2>/dev/null",
+ "improve": "skip"
+}

@@ -1,0 +1,6 @@
+{
+ "kind": "coder",
+ "prompt": "Start a small Python project from scratch in this empty folder, standard library only: a package `units` with a function convert(value, from_unit, to_unit) for lengths in m, cm, km, in, ft and mi that raises ValueError for a unit it doesn't know, and a command line so that `python3 -m units 3 km mi` prints the result rounded to 3 decimals (1.864). Add unittest tests in a tests/ folder and run them with `python3 -m unittest discover -s tests`.",
+ "check": "python3 -m unittest discover -s tests 2>&1 | tail -3; python3 -m unittest discover -s tests 2>&1 | grep -Eq 'Ran ([3-9]|[1-9][0-9]+) tests' && python3 -m unittest discover -s tests >/dev/null 2>&1 && PYTHONPATH=. python3 \"$TASK_DIR/grade.py\"",
+ "improve": "skip"
+}

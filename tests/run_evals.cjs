@@ -9,7 +9,8 @@
 // folder ($TASK_DIR/held_out), which is never copied into the folder swper works in. It shows
 // whether a fix holds beyond the tests swper could see. "pass" is the visible checks; "heldOut"
 // is true or false (null when the task has none). "timeout" (seconds) stops a run that goes on
-// too long: 900 for project tasks and 300 for chat unless the task says otherwise.
+// too long: 900 for project tasks and 300 for chat unless the task says otherwise. "requires" (shell)
+// skips the task on a computer without the toolchain it needs.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -314,6 +315,9 @@ async function runTask(name, opts = {}) {
   const dir = path.join(opts.tasks || TASKS, name);
   const task = JSON.parse(fs.readFileSync(path.join(dir, 'task.json'), 'utf8'));
   const log = { name, kind: task.kind, steps: 0, tools: [], tokens: 0, genSeconds: 0, problems: [] };
+  // "requires": a shell check for a toolchain the task needs (dotnet and its offline packages, a C
+  // compiler). Without it the task is skipped, not failed: the suite runs on any computer.
+  if (task.requires && graderRun(task.requires, os.tmpdir()).code !== 0) return { ...log, skipped: true, pass: null, seconds: 0 };
   let work = null, tools = null;
   if (task.kind === 'coder') {
     work = fs.mkdtempSync(path.join(os.tmpdir(), 'swper-eval-'));
@@ -396,12 +400,13 @@ if (require.main !== module) { module.exports = { nodeTools, nodePersonal, SKIP_
     process.stdout.write(`${n}${runs > 1 ? ` #${i + 1}` : ''} ... `);
     const r = await runTask(n);
     results.push(r);
+    if (r.skipped) { console.log('SKIP  (this computer lacks what it needs: see its "requires")'); continue; }
     const held = r.heldOut == null ? '' : r.heldOut ? '  held-out PASS' : '  held-out FAIL';
     console.log(`${r.pass ? 'PASS' : 'FAIL'}${held}  ${r.seconds}s  steps=${r.steps}  ${r.genSeconds ? Math.round(r.tokens / r.genSeconds) + ' tok/s' : ''}`);
     if (!r.pass) console.log('   ' + r.problems.join('\n   '));
   }
-  const pass = results.filter(r => r.pass).length;
-  console.log(`\n${pass}/${results.length} passed (thinking: ${THINK_MODE})`);
+  const pass = results.filter(r => r.pass).length, ran = results.filter(r => !r.skipped).length;
+  console.log(`\n${pass}/${ran} passed (thinking: ${THINK_MODE})${ran < results.length ? `, ${results.length - ran} skipped` : ''}`);
   const out = path.join(__dirname, 'results', `run-${new Date().toISOString().replace(/[:.]/g, '-')}-${THINK_MODE}.json`);
   fs.mkdirSync(path.dirname(out), { recursive: true });
   fs.writeFileSync(out, JSON.stringify(results, null, 2));

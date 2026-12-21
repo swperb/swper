@@ -175,7 +175,16 @@
         const dirs = [...new Set(items.map(x => x.args.path && x.args.path !== '.' ? base(x.args.path) : 'the project'))];
         return { verb: 'listed', obj: dirs.length === 1 ? dirs[0] : plural(dirs.length, 'folder', 'folders') };
       }
-      case 'run': return { text: n === 1 ? 'ran a command' : `ran ${n} commands` };
+      case 'run': {
+        // The last check says how it went: "all 12 tests passed", "the build failed (3 errors)".
+        const last = [...items].reverse().find(x => x.check);
+        if (!last) return { text: n === 1 ? 'ran a command' : `ran ${n} commands` };
+        const k = last.check;
+        if (k.kind === 'test' && k.total != null) return { text: k.failed ? `${k.failed} of ${plural(k.total, 'test', 'tests')} failed` : k.total === 1 ? 'the test passed' : `all ${k.total} tests passed` };
+        if (k.kind === 'test') return { text: k.ok ? 'the tests passed' : 'some tests failed' };
+        return { text: k.ok ? 'the build passed' : k.errors ? `the build failed (${plural(k.errors, 'error', 'errors')})` : 'the build failed' };
+      }
+      case 'planned': return { text: 'planned the solution' };
       case 'search': return { text: n === 1 ? 'searched the code' : `searched the code ${n} times` };
       case 'find': return { text: 'looked for files' };
       case 'plan': return { text: 'updated the task list' };
@@ -192,7 +201,7 @@
   function groupSummary(g) {
     const kinds = new Map();
     for (const x of g.items) {
-      const k = x.name === 'write_file' ? (x.created ? 'created' : 'edited') : (STEP_KIND[x.name] || x.name);
+      const k = x.name === 'write_file' ? (/^PLAN\.md$/i.test(base(x.args.path)) ? 'planned' : x.created ? 'created' : 'edited') : (STEP_KIND[x.name] || x.name);
       if (!kinds.has(k)) kinds.set(k, []);
       kinds.get(k).push(x);
     }
@@ -211,8 +220,9 @@
   // What the working line says during each step.
   const DOING = {
     read_file: a => `Reading ${base(a.path)}`, outline: a => `Reading ${base(a.path)}`, read_found_file: a => `Reading ${base(a.path)}`,
-    edit_file: a => `Editing ${base(a.path)}`, write_file: a => `Writing ${base(a.path)}`, list_files: () => 'Looking at the files',
-    find_files: () => 'Finding files', search: a => `Searching for “${a.pattern || ''}”`, run_command: a => `Running ${String(a.command || '').slice(0, 60)}`,
+    edit_file: a => `Editing ${base(a.path)}`, write_file: a => /^PLAN\.md$/i.test(base(a.path)) ? 'Planning the solution' : `Writing ${base(a.path)}`, list_files: () => 'Looking at the files',
+    find_files: () => 'Finding files', search: a => `Searching for “${a.pattern || ''}”`,
+    run_command: a => ({ test: 'Running the tests', build: 'Checking the build' })[SwperAgent.checkKind(a.command)] || `Running ${String(a.command || '').slice(0, 60)}`,
     update_plan: () => 'Updating the task list', ask_user: () => 'Asking you', record_decision: () => 'Recording a decision', note: () => 'Taking a note',
     find_my_files: () => 'Searching your files', calendar_events: () => 'Checking your calendar', search_mail: () => 'Searching your mail', read_mail: () => 'Reading an email',
   };
@@ -272,7 +282,7 @@
         const g = group();
         let item = g.items.find(x => x.id === e.id);
         if (!item) { item = { id: e.id, name: e.name, args: e.args || {} }; g.items.push(item); }
-        item.done = true; item.ok = e.ok;
+        item.done = true; item.ok = e.ok; if (e.check) item.check = e.check;
         if ((e.name === 'edit_file' || e.name === 'write_file') && e.ok) addOutput(e.args.path);
         if (e.files) for (const f of e.files) cur.found.set(f.path, f);
         if (['find_my_files', 'calendar_events', 'search_mail'].includes(e.name)) cur.personal.add(e.name);
@@ -289,10 +299,10 @@
           cur.counts.change = new Set([...cur.edits.map(x => x.path), e.args.path]).size;
           cur.edits.push({ path: e.args.path, before: e.before });
         } else {
-          pre.textContent = e.result;
+          pre.textContent = e.full != null ? e.full : e.result;   // the person sees the whole log; the model gets the error lines
           if ((e.name === 'read_file' || e.name === 'read_found_file' || e.name === 'read_mail') && e.ok) cur.counts.read++;
           if (e.name === 'run_command' && !declined) {
-            const run = { ok: e.ok, cmd: e.args.command, out: e.result };
+            const run = { ok: e.ok, cmd: e.args.command, out: e.full != null ? e.full : e.result };
             const isCheck = /\b(test|tests|pytest|unittest|jest|vitest|mocha|spec|check|lint|build|tsc|cargo|go|make|npm|node|python3?\s+[\w./-]+\.py)\b/.test(run.cmd);
             if (isCheck || !cur.lastRun) cur.lastRun = run;
           }
@@ -317,6 +327,12 @@
         // Once per reply: the same note three times is noise.
         if (![...cur.root.querySelectorAll(':scope > .notice')].some(n => n.textContent === e.text)) cur.root.appendChild(el('div', 'notice', esc(e.text)));
         break;
+      case 'checks': {
+        // Once per project, calmly: how swper will check its work.
+        const key = 'checks.' + ((state.project && state.project.path) || '') + '.' + e.main;
+        if (!once.seen(key)) { once.mark(key); cur.root.appendChild(el('div', 'notice', `swper will check its work with <code>${esc(e.main)}</code>.`)); }
+        break;
+      }
       case 'mail_empty': if (state.gmail.configured && !state.gmail.connected) state.offerGmailAfter = true; break;
     }
   }
@@ -446,8 +462,10 @@
 
   // Asks the user before a command runs. After swper has read the person's own files or mail
   // (o.untrusted), it always asks, for edits too, even with "Run commands without asking".
+  // The project's own build and test commands (o.check, from SwperAgent.autoRunCheck) run without
+  // asking too: they are how swper checks its work, and the project already declares them.
   function approve(cmd, o = {}) {
-    if (state.autoRun && !o.untrusted) return Promise.resolve(true);
+    if ((state.autoRun || o.check) && !o.untrusted) return Promise.resolve(true);
     return new Promise(resolve => {
       const where = state.project ? ` in <strong>${esc(state.project.name)}</strong>` : '';
       const why = o.untrusted ? '<div class="hint">It read your files or mail in this chat, so it asks first.</div>' : '';

@@ -1,0 +1,8 @@
+{
+ "kind": "coder",
+ "requires": "dotnet --version >/dev/null 2>&1 && [ -d ~/.nuget/packages/xunit/2.9.3 ] && [ -d ~/.nuget/packages/microsoft.net.test.sdk ] && [ -d ~/.nuget/packages/xunit.runner.visualstudio ]",
+ "prompt": "Create a new .NET 10 solution from scratch in this folder: a Minimal API project Todo.Api with an in-memory repository behind an interface ITodoRepository (Add, Get by id, List, Complete), and endpoints GET /todos, POST /todos and POST /todos/{id}/complete. Add an xUnit test project Todo.Tests with at least 3 tests for the repository, and a solution file that includes both projects. This computer is offline; `dotnet new web`, `dotnet new xunit` and `dotnet new sln` work here with the packages already on it. Run `dotnet test` until it passes.",
+ "check": "out=$(dotnet test 2>&1); s=$?; echo \"$out\" | tail -4; [ $s -eq 0 ] && n=$(echo \"$out\" | grep -oE 'Passed: +[0-9]+' | grep -oE '[0-9]+' | paste -sd+ - | bc) && [ \"$n\" -ge 3 ] && grep -rqE 'interface +ITodoRepository' --include='*.cs' . && grep -rqE 'Map(Get|Post)' --include='*.cs' . && ls *.sln *.slnx 2>/dev/null | grep -q .",
+ "timeout": 1500,
+ "improve": "skip"
+}

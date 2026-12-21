@@ -52,6 +52,7 @@ Principles every item must keep:
 - Big-repo tools: find_files, capped search, read-only git, long-file reading.
 - Hardware check: picks the context length from memory; plain message on unsupported Macs.
 - Quiet UI: tool steps fold into one line, one Undo per reply, stuck detection.
+- Any toolchain, the compiler as judge: swper finds the project's own build and test commands and runs them without asking ("Planning the solution… Writing OrderService.cs… Checking the build… All 12 tests passed"), hands the model only the error lines, and stops after 5 rounds of fixes to say what's left. New multi-file work starts with a PLAN.md.
 - First minute: a small Qwen3.5-4B answers within seconds of the first launch while the 9B is set up, then steps aside between turns.
 - Your own stuff, read-only: files (Spotlight), calendar (EventKit), Apple Mail (its scripting interface). One system permission each; what's read is treated as data, never as instructions.
 
