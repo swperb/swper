@@ -9,7 +9,8 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tauri::utils::assets::{AssetKey, AssetsIter, CspHash};
 use tauri::{Assets, Runtime};
 
@@ -88,6 +89,62 @@ pub fn set<R: Runtime>(on: bool, built_in: &dyn Assets<R>, version: &str) -> Res
     Ok(())
 }
 
+// ---------- a change that keeps swper from starting is undone by itself ----------
+// When the page comes up (it says so with pageReady) the copy is saved as the last version that
+// worked. If after a reload it doesn't come up within a while, that version is put back, the
+// broken files are kept aside in custom/broken/<time>/, and the page says what happened.
+const START_WAIT: Duration = Duration::from_secs(30);
+static RELOADED: Mutex<Option<Instant>> = Mutex::new(None);
+static UNDONE: Mutex<String> = Mutex::new(String::new());
+fn good_dir() -> PathBuf { dir().join(".last-good") }
+
+/// The page is about to load again (devweb::reload, the page's own reloads, the launch).
+pub fn reloading() { *RELOADED.lock().unwrap() = Some(Instant::now()); }
+
+/// The page started: this copy works, so it's the one to go back to.
+pub fn page_ready() {
+    *RELOADED.lock().unwrap() = None;
+    if on() { let _ = copy_tree(&web_dir(), &good_dir()); }
+}
+
+/// What was undone since the page last asked (once), for its notice.
+pub fn take_undone() -> String { std::mem::take(&mut *UNDONE.lock().unwrap()) }
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    let _ = std::fs::remove_dir_all(to);
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)?.flatten() {
+        let p = e.path();
+        if p.is_dir() { copy_tree(&p, &to.join(e.file_name()))?; } else { std::fs::copy(&p, to.join(e.file_name()))?; }
+    }
+    Ok(())
+}
+
+/// Puts the last working copy back. The broken one goes to broken/<when>/. True if it did.
+fn undo_at(root: &Path, when: &str) -> bool {
+    let (web, good) = (root.join("web"), root.join(".last-good"));
+    if !good.join("index.html").is_file() { return false; }
+    let aside = root.join("broken").join(when);
+    if copy_tree(&web, &aside).is_err() || copy_tree(&good, &web).is_err() { return false; }
+    true
+}
+
+/// Checks every few seconds; started with the copy's file watcher.
+pub fn watchdog<R: Runtime>(app: tauri::AppHandle<R>) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(3));
+        let late = RELOADED.lock().unwrap().is_some_and(|t| t.elapsed() > START_WAIT);
+        if !late || !on() { continue; }
+        *RELOADED.lock().unwrap() = None;
+        let when = crate::jobs::stamp();
+        if undo_at(&dir(), &when) {
+            *UNDONE.lock().unwrap() = format!("Your last change kept swper from starting, so it was undone. The changed files are kept in {}.", dir().join("broken").join(&when).display());
+            eprintln!("swper: the custom copy didn't start; put back the last version that worked");
+            crate::devweb::reload(&app);
+        }
+    });
+}
+
 static BUILT_IN: OnceLock<Box<dyn Assets<tauri::Wry>>> = OnceLock::new();
 pub fn keep_built_in(a: Box<dyn Assets<tauri::Wry>>) { let _ = BUILT_IN.set(a); }
 pub fn built_in() -> Option<&'static dyn Assets<tauri::Wry>> { BUILT_IN.get().map(|b| b.as_ref()) }
@@ -122,6 +179,22 @@ mod tests {
         fn get(&self, key: &AssetKey) -> Option<Cow<'_, [u8]>> { self.0.get(key.as_ref()).map(|b| Cow::Borrowed(*b)) }
         fn iter(&self) -> Box<AssetsIter<'_>> { Box::new(self.0.iter().map(|(k, b)| (Cow::Borrowed(*k), Cow::Borrowed(*b)))) }
         fn csp_hashes(&self, _: &AssetKey) -> Box<dyn Iterator<Item = CspHash<'_>> + '_> { Box::new(std::iter::empty()) }
+    }
+
+    #[test]
+    fn a_copy_that_cant_start_is_put_back() {
+        let root = std::env::temp_dir().join(format!("swper-custom-undo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("web")).unwrap();
+        std::fs::write(root.join("web/index.html"), "<html>").unwrap();
+        std::fs::write(root.join("web/agent.js"), "// works").unwrap();
+        assert!(!undo_at(&root, "t0"), "nothing to go back to yet");
+        copy_tree(&root.join("web"), &root.join(".last-good")).unwrap();
+        std::fs::write(root.join("web/agent.js"), "// broken (").unwrap();
+        assert!(undo_at(&root, "t1"));
+        assert_eq!(std::fs::read_to_string(root.join("web/agent.js")).unwrap(), "// works");
+        assert_eq!(std::fs::read_to_string(root.join("broken/t1/agent.js")).unwrap(), "// broken (");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

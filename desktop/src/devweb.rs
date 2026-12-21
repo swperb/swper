@@ -28,7 +28,8 @@ pub struct DevState { pub busy: bool, pending: BTreeSet<String> }
 
 fn busy_file() -> Option<PathBuf> { std::env::var_os("SWPER_DEV_BUSY_FILE").map(PathBuf::from) }
 
-fn reload<R: Runtime>(app: &AppHandle<R>) {
+pub fn reload<R: Runtime>(app: &AppHandle<R>) {
+    crate::custom::reloading();
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.eval("window.swperBeforeReload && window.swperBeforeReload(); location.reload()");
     }

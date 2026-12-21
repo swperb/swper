@@ -46,6 +46,8 @@ fn config_json(host: &Host) -> Value {
         "memoryGB": sv.hardware.memory_gb, "context": sv.context,
         "model": sv.model.as_ref().and_then(|m| m.file_stem()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
         "quick": *host.quick.lock().unwrap(),
+        // Using the model server another swper on this computer started (server.rs).
+        "sharedModel": sv.shared.is_some(),
         // Which size of model this computer keeps (installer::pick): the page words its hints by it.
         "tier": host.installer.expected.as_ref().map(|e| if e.file.contains("-2B") { "tiny" } else if e.file.contains("-4B") { "small" } else { "full" }).unwrap_or(""),
         "version": env!("CARGO_PKG_VERSION"), "os": std::env::consts::OS,
@@ -103,6 +105,12 @@ static MACHINE: Mutex<Value> = Mutex::new(Value::Null);
 /// starts; the first time on this machine and model, a short timed prompt measures the speed.
 fn index_and_start(host: &Host, model: std::path::PathBuf) {
     let inst = &host.installer;
+    // Another swper on this computer already runs this model: use it instead of loading it twice.
+    if host.server.lock().unwrap().share(&model) {
+        inst.set("ready", "", 1.0, false);
+        *MACHINE.lock().unwrap() = indexer::Record::load().0;
+        return;
+    }
     let (memory, vram, hw_context) = { let sv = host.server.lock().unwrap(); (sv.hardware.memory_gb, sv.hardware.vram_gb, sv.hardware.context) };
     let machine = indexer::Machine::detect(memory, vram);
     let file = model.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -224,7 +232,7 @@ fn switch_to_full(app: &AppHandle) -> Result<Value, String> {
     let overlap = host.server.lock().unwrap().hardware.memory_gb >= 24;
     if !overlap { host.server.lock().unwrap().stop(); }
     let mut next = server::ModelServer::new();
-    next.start(full, 0, false)?;
+    if !next.share(&full) { next.start(full, 0, false)?; }
     if !next.wait_healthy(std::time::Duration::from_secs(180)) {
         let log = next.log.display().to_string();
         next.stop();
@@ -282,6 +290,8 @@ async fn swper(app: AppHandle, host: State<'_, Host>, op: String, args: Option<V
                 None => Ok(Value::Null),
             }
         }
+        // The page started (custom.rs keeps this copy as the one that works); anything undone meanwhile.
+        "pageReady" => { custom::page_ready(); Ok(json!({"undone": custom::take_undone()})) }
         "customize" => customize(&app, a.get("on").and_then(|v| v.as_bool()).unwrap_or(false)),
         "closeFolder" => { *host.root.lock().unwrap() = None; chats::forget_last_project(); Ok(json!(true)) }
 
@@ -508,7 +518,7 @@ static DEV: std::sync::LazyLock<Mutex<devweb::DevState>> = std::sync::LazyLock::
 fn watch_custom(app: &AppHandle) {
     static WATCHING: std::sync::Once = std::sync::Once::new();
     let app = app.clone();
-    WATCHING.call_once(move || devweb::watch(app, custom::web_dir(), &DEV));
+    WATCHING.call_once(move || { custom::reloading(); custom::watchdog(app.clone()); devweb::watch(app, custom::web_dir(), &DEV); });
 }
 
 /// Customize swper on or off. On opens the copy as the project. The page reloads after either.

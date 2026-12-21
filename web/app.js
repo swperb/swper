@@ -691,6 +691,11 @@
     $('bootHint').classList.add('hidden');
     $('bootMsg').textContent = 'Almost ready…';
     state.cfg = await call('config');
+    // In Developer Mode the app keeps this copy as the one that works, and undoes a change after
+    // which the page doesn't get this far (custom.rs). An older app answers "unknown op".
+    if (state.cfg.custom && typeof SwperAgent === 'object' && typeof SwperAgent.Agent === 'function') {
+      call('pageReady').then(r => { if (r && r.undone) { state.devUndone = r.undone; showDevMode(); $('log').appendChild(el('div', 'notice', esc(r.undone))); } }).catch(() => {});
+    }
     showModel();
     // The Tauri app on a Mac draws its own title bar (the window buttons sit over the sidebar).
     if (state.cfg.host === 'tauri' && state.cfg.os === 'macos') document.body.classList.add('overlay-titlebar');
@@ -1423,7 +1428,7 @@
     $('devBox').classList.toggle('hidden', c.host !== 'tauri' || !!c.dev);
     $('devMode').checked = !!c.custom;
     const old = c.custom && c.customBase && c.version && c.customBase !== c.version;
-    const note = !c.custom ? '' : old ? `Your copy is from swper ${c.customBase}; swper ${c.version} is installed. Turn this off to use it.`
+    const note = !c.custom ? '' : state.devUndone ? state.devUndone : old ? `Your copy is from swper ${c.customBase}; swper ${c.version} is installed. Turn this off to use it.`
       : 'swper runs your own copy. Ask it to change how it works.';
     $('devNote').textContent = note; $('devNote').classList.toggle('hidden', !note);
     $('devOpen').classList.toggle('hidden', !c.custom || !!(state.project && state.project.path === c.customDir));
