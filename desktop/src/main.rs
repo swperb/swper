@@ -5,6 +5,7 @@
 
 mod calendar;
 mod chats;
+mod custom;
 mod devweb;
 mod docs;
 mod gmail;
@@ -45,10 +46,14 @@ fn config_json(host: &Host) -> Value {
         "memoryGB": sv.hardware.memory_gb, "context": sv.context,
         "model": sv.model.as_ref().and_then(|m| m.file_stem()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
         "quick": *host.quick.lock().unwrap(),
+        // Using the model server another swper on this computer started (server.rs).
+        "sharedModel": sv.shared.is_some(),
         // Which size of model this computer keeps (installer::pick): the page words its hints by it.
         "tier": host.installer.expected.as_ref().map(|e| if e.file.contains("-2B") { "tiny" } else if e.file.contains("-4B") { "small" } else { "full" }).unwrap_or(""),
         "version": env!("CARGO_PKG_VERSION"), "os": std::env::consts::OS,
-        "canReport": report::issues_url().is_some(), "dev": devweb::dir().is_some(), "host": "tauri",
+        "canReport": report::issues_url().is_some(), "dev": devweb::dir().is_some(), "edition": improve::edition(), "host": "tauri",
+        // Customize swper (custom.rs): running the person's own copy, where it is, what release it came from.
+        "custom": custom::on(), "customDir": custom::dir().canonicalize().unwrap_or_else(|_| custom::dir()).to_string_lossy(), "customBase": custom::base(),
         "machine": MACHINE.lock().unwrap().clone(),
     })
 }
@@ -116,6 +121,12 @@ fn keeps_quick(host: &Host) -> bool { !cfg!(target_os = "macos") && host.server.
 
 fn index_and_start(app: &AppHandle, host: &Host, model: std::path::PathBuf) {
     let inst = &host.installer;
+    // Another swper on this computer already runs this model: use it instead of loading it twice.
+    if host.server.lock().unwrap().share(&model) {
+        inst.set("ready", "", 1.0, false);
+        *MACHINE.lock().unwrap() = indexer::Record::load().0;
+        return;
+    }
     let (memory, vram, hw_context) = { let sv = host.server.lock().unwrap(); (sv.hardware.memory_gb, sv.hardware.vram_gb, sv.hardware.context) };
     let machine = indexer::Machine::detect(memory, vram, server::vram_free_gb());
     let file = model.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -320,9 +331,11 @@ fn switch_to_full(app: &AppHandle) -> Result<Value, String> {
     };
     if !overlap { host.server.lock().unwrap().stop(); }
     let mut next = server::ModelServer::new();
-    next.start(full.clone(), 0, false)?;
+    // Another swper on this computer already runs this model: use it instead of loading it twice.
+    let shared = next.share(&full);
+    if !shared { next.start(full.clone(), 0, false)?; }
     let mut healthy = next.wait_healthy(std::time::Duration::from_secs(180));
-    if !healthy && !next.running() && next.give_up_cuda() {
+    if !healthy && !shared && !next.running() && next.give_up_cuda() {
         next.stop();
         next.start(full.clone(), 0, false)?;
         healthy = next.wait_healthy(std::time::Duration::from_secs(180));
@@ -367,7 +380,7 @@ async fn swper(app: AppHandle, host: State<'_, Host>, op: String, args: Option<V
             tauri::async_runtime::spawn_blocking(move || switch_to_full(&app2)).await.map_err(|e| e.to_string())?
         }
         "devBusy" => {
-            if devweb::dir().is_some() { devweb::set_busy(&app, &DEV, a.get("busy").and_then(|v| v.as_bool()).unwrap_or(false)); }
+            if custom::page_dir().is_some() { devweb::set_busy(&app, &DEV, a.get("busy").and_then(|v| v.as_bool()).unwrap_or(false)); }
             Ok(json!(true))
         }
 
@@ -387,6 +400,9 @@ async fn swper(app: AppHandle, host: State<'_, Host>, op: String, args: Option<V
                 None => Ok(Value::Null),
             }
         }
+        // The page started (custom.rs keeps this copy as the one that works); anything undone meanwhile.
+        "pageReady" => { custom::page_ready(); Ok(json!({"undone": custom::take_undone()})) }
+        "customize" => customize(&app, a.get("on").and_then(|v| v.as_bool()).unwrap_or(false)),
         "closeFolder" => { *host.root.lock().unwrap() = None; chats::forget_last_project(); Ok(json!(true)) }
 
         // The branch and the uncommitted changes of the open project, for the status row and panel.
@@ -608,6 +624,27 @@ pub static PERSONAL: std::sync::LazyLock<personal::Personal> = std::sync::LazyLo
 static UPDATER: std::sync::OnceLock<updater::Updater> = std::sync::OnceLock::new();
 static DEV: std::sync::LazyLock<Mutex<devweb::DevState>> = std::sync::LazyLock::new(Default::default);
 
+/// The person's own copy reloads when it changes, like development (once per launch).
+fn watch_custom(app: &AppHandle) {
+    static WATCHING: std::sync::Once = std::sync::Once::new();
+    let app = app.clone();
+    WATCHING.call_once(move || { custom::reloading(); custom::watchdog(app.clone()); devweb::watch(app, custom::web_dir(), &DEV); });
+}
+
+/// Customize swper on or off. On opens the copy as the project. The page reloads after either.
+pub fn customize(app: &AppHandle, on: bool) -> Result<Value, String> {
+    let b = custom::built_in().ok_or("swper's own files aren't available.")?;
+    custom::set(on, b, &app.package_info().version.to_string())?;
+    // The menu's check mark follows, whichever way it was turned.
+    if let Some(tauri::menu::MenuItemKind::Check(c)) = app.menu().and_then(|m| m.get("devMode")) { let _ = c.set_checked(custom::on()); }
+    if !on { return Ok(json!({"custom": false})); }
+    watch_custom(app);
+    let p = custom::dir().canonicalize().map_err(|e| e.to_string())?;
+    chats::remember_project(&p);
+    *app.state::<Host>().root.lock().unwrap() = Some(p.clone());
+    Ok(json!({"custom": true, "project": project(&p)}))
+}
+
 /// Mac and Linux: a stop signal (kill, Ctrl-C, a closed terminal) quits swper the normal way,
 /// so the model server stops with it instead of keeping its memory. The handler only writes a
 /// byte to a pipe (all a signal handler may safely do); a thread reads it and quits. Handlers,
@@ -647,11 +684,12 @@ fn main() {
     #[cfg(unix)]
     quit_on_stop_signals();
     let mut context = tauri::generate_context!();
-    // Dev mode: the page comes from SWPER_WEB on disk and reloads when it changes.
-    if let Some(dir) = devweb::dir() {
-        let built_in = context.set_assets(Box::new(devweb::NoAssets));
-        context.set_assets(Box::new(devweb::DiskAssets { dir, built_in }));
-    }
+    // The page comes from disk when there is a folder for it: SWPER_WEB (development) or the
+    // person's own copy (Customize swper, custom.rs); otherwise from the app. Decided per request.
+    custom::load();
+    let built_in = context.set_assets(Box::new(devweb::NoAssets));
+    custom::keep_built_in(built_in);
+    context.set_assets(Box::new(custom::PageAssets));
     let host = Host { server: Mutex::new(server::ModelServer::new()), root: Mutex::new(None),
                       installer: installer::Installer::new(), quick: Mutex::new(false), job: Mutex::new(None), improve: Mutex::new(None) };
     let app = tauri::Builder::default()
@@ -677,7 +715,7 @@ fn main() {
                     let _ = w.set_title(&format!("swper (dev: {name})"));
                 }
                 devweb::watch(app.handle().clone(), dir, &DEV);
-            }
+            } else if custom::on() { watch_custom(app.handle()); }
             Ok(())
         })
         .build(context)

@@ -115,14 +115,20 @@ scripts/self_build.sh setup path/to/llama-bXXXX-bin-macos-arm64/   # model defau
 change, or press 🌙 for an overnight job. The overnight card suggests `scripts/self_build.sh`
 (from `.swper-commands`), so the job can check its own work.
 
-- `scripts/self_build.sh` runs the checks (JS syntax, `tests/agent_unit.cjs`, a Swift typecheck),
-  then builds a test app at `build/self/swper.app` in about 10–25 s: Apple Silicon only, ad-hoc
-  signed, no model copy (it uses the one in `~/Library/Application Support/swper/models` and its saved
-  hash). It writes only inside the checkout and a temp folder and needs no network, so it passes
-  the overnight rules. `scripts/self_build.sh check` runs only the checks.
+- Changing only swper's instructions, tools or window? You don't need a build: turn on
+  **Developer Mode** (swper menu; on Windows and Linux, the ⋯ menu) and ask swper to change
+  itself. It works on its own copy of `web/`, asks before each edit, reloads in place, and undoes
+  a change that keeps it from starting.
+- `scripts/self_build.sh` runs the checks (JS syntax, `tests/agent_unit.cjs`, the app compiles),
+  then builds the desktop app as a dev edition at `build/self/swper.app`: the same app that ships,
+  with Developer Mode and Improve swper, and no update checks (an update would replace it with the
+  release). A few minutes the first time, then faster. It uses the model your usual swper has
+  running instead of loading it again. It writes only inside the checkout, a temp folder and
+  cargo's cache, so it passes the overnight rules. `scripts/self_build.sh check` runs only the checks.
 - `scripts/self_promote.sh` is yours, run from Terminal (it refuses to run without one, so swper can't
-  run it): `try` opens the test app next to your usual swper; `install` makes it your swper at
-  `~/Applications/swper.app`, keeping the previous copy; `rollback` puts that copy back.
+  run it): `try` opens the test app next to your usual swper; `install` makes it your swper
+  (`/Applications/swper.app`, or `~/Applications` when that's where it is), keeping the previous
+  copy; `rollback` puts that copy back.
 
 A typical loop: keep the overnight job's branch, merge it, `scripts/self_build.sh`,
 `scripts/self_promote.sh try`, and when it's good, `scripts/self_promote.sh install`. The swper you

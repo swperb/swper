@@ -442,19 +442,21 @@
 
   // Asks the user before a command runs. After swper has read the person's own files or mail
   // (o.untrusted), it always asks, for edits too, even with "Run commands without asking".
+  // Changes to swper itself (Developer Mode, o.self) always ask too, and say what they change.
   function approve(cmd, o = {}) {
-    if (state.autoRun && !o.untrusted) return Promise.resolve(true);
+    if (state.autoRun && !o.untrusted && !o.self) return Promise.resolve(true);
     return new Promise(resolve => {
       const where = state.project ? ` in <strong>${esc(state.project.name)}</strong>` : '';
-      const why = o.untrusted ? '<div class="hint">It read your files or mail in this chat, so it asks first.</div>' : '';
-      const verb = o.kind && o.kind !== 'run_command' ? 'do this' : 'run this';
+      const why = o.untrusted ? '<div class="hint">It read your files or mail in this chat, so it asks first.</div>'
+        : o.self ? '<div class="hint">This changes swper itself (Developer Mode). swper reloads with it once it\'s done.</div>' : '';
+      const verb = o.self ? 'change itself' : o.kind && o.kind !== 'run_command' ? 'do this' : 'run this';
       const box = el('div', 'approve', `<div>swper wants to ${verb}${where}:</div><pre>${esc(cmd)}</pre>${why}`);
       const row = el('div', 'actions');
       const done = (v, always) => { if (always) { state.autoRun = true; $('autoRun').checked = true; } box.querySelectorAll('button').forEach(b => b.disabled = true); box.classList.add('hidden'); resolve(v); };
       const yes = el('button', 'btn primary', 'Run it'); yes.onclick = () => done(true);
       const all = el('button', 'btn', 'Always run in this project'); all.onclick = () => done(true, true);
       const no = el('button', 'btn', "Don't run"); no.onclick = () => done(false);
-      if (o.untrusted) { yes.textContent = 'Allow once'; no.textContent = "Don't allow"; row.append(yes, no); }
+      if (o.untrusted || o.self) { yes.textContent = o.self ? 'Allow' : 'Allow once'; no.textContent = "Don't allow"; row.append(yes, no); }
       else row.append(yes, all, no);
       box.appendChild(row);
       cur.root.appendChild(box); scrollDown(); yes.focus();
@@ -623,7 +625,7 @@
     $('input').placeholder = b ? 'Send a message: swper reads it at its next step…' : (state.project ? 'Ask about the code, paste an error, or describe a change…' : PLACEHOLDER);
     saveChat().then(() => renderRecents());   // working / not working, right away; Recents shows the chat
     // Live editing: the app holds reloads and restarts while swper is working (see swperBeforeReload).
-    if (state.cfg && state.cfg.dev) call('devBusy', { busy: b || !!state.night }).catch(() => {});
+    if (state.cfg && (state.cfg.dev || state.cfg.custom)) call('devBusy', { busy: b || !!state.night }).catch(() => {});
   }
 
   function clearAttachment() { state.attachment = null; $('attachment').classList.add('hidden'); $('attachment').innerHTML = ''; }
@@ -693,9 +695,15 @@
     $('bootHint').classList.add('hidden');
     $('bootMsg').textContent = 'Almost ready…';
     state.cfg = await call('config');
+    // In Developer Mode the app keeps this copy as the one that works, and undoes a change after
+    // which the page doesn't get this far (custom.rs). An older app answers "unknown op".
+    if (state.cfg.custom && typeof SwperAgent === 'object' && typeof SwperAgent.Agent === 'function') {
+      call('pageReady').then(r => { if (r && r.undone) { state.devUndone = r.undone; showDevMode(); $('log').appendChild(el('div', 'notice', esc(r.undone))); } }).catch(() => {});
+    }
     showModel();
     // The Tauri app on a Mac draws its own title bar (the window buttons sit over the sidebar).
     if (state.cfg.host === 'tauri' && state.cfg.os === 'macos') document.body.classList.add('overlay-titlebar');
+    showDevMode();
     const base = `http://127.0.0.1:${state.cfg.port}`;
     const t0 = Date.now();
     for (;;) {
@@ -734,7 +742,7 @@
       }
     };
     await refreshConnections();
-    agent = new SwperAgent.Agent({ baseUrl: base, apiKey: state.cfg.key, tools, personal, approve, ask, onEvent, contextTokens: state.cfg.context, recover: state.recover, memoryStore: notesStore });
+    agent = new SwperAgent.Agent({ baseUrl: base, apiKey: state.cfg.key, tools, personal, approve, ask, onEvent, contextTokens: state.cfg.context, recover: state.recover, memoryStore: notesStore, dev: selfChange() });
     $('boot').classList.add('hidden');
     document.body.classList.remove('loading');
     if (!(await restoreChat())) newChat();   // picks chat or project mode from whatever is open
@@ -1011,6 +1019,7 @@
     else if (what === 'connections') { document.body.classList.remove('panel-off'); $('gmailBtn').focus(); }
     else if (what === 'open') $('openProject').click();
     else if (what === 'panel') $('panelToggle').click();
+    else if (what === 'devMode') setDevMode(!(state.cfg && state.cfg.custom));
   };
   // The same shortcuts where there is no menu bar (Windows, Linux): Ctrl+N, Ctrl+O, Ctrl+Shift+E, Ctrl+.
   document.addEventListener('keydown', e => {
@@ -1093,6 +1102,7 @@
   }
   // The branch and the uncommitted changes in the project (git), for the status row and the panel.
   async function refreshProjectInfo() {
+    showDevMode();
     if (!state.project) return;
     refreshImprove();
     let info = null;
@@ -1410,14 +1420,62 @@
   // ---------- improving swper itself (tests/improve.cjs, EVAL.md) ----------
   // Only when the open project is a swper checkout. The loop runs in the background on this
   // app's model server; chatting still works but waits its turn for the model.
+  // Dev edition: swper may change itself (Improve swper, its harness in the prompt). A release copy
+  // changes only through tested updates. The host says which it is: built as dev, or running from SWPER_WEB.
+  function devEdition() { return !!(state.cfg && (state.cfg.edition === 'dev' || state.cfg.dev)); }
+  // Developer Mode (the person's own copy of swper, custom.rs) or a dev edition: swper may change itself.
+  function selfChange() { return devEdition() || !!(state.cfg && state.cfg.custom); }
+  // Developer Mode: the person's own copy of swper (custom.rs), which swper changes when they ask.
+  // On opens the copy as the project; off goes back to the release. Either way the page reloads to
+  // run the other copy, and the chat comes back (saveChat).
+  function showDevMode() {
+    const c = state.cfg || {};
+    // Like a Mac's Develop menu: the switch is in the swper menu (on Windows and Linux, which have
+    // no menu bar, at the bottom of the ⋯ menu), and the panel shows it only once it's on.
+    // The Tauri app has it; not while the page comes from SWPER_WEB (that's already development).
+    const has = c.host === 'tauri' && !c.dev;
+    $('devBox').classList.toggle('hidden', !has || !c.custom);
+    $('devModeItem').classList.toggle('hidden', !has || c.os === 'macos');
+    $('devModeItem').textContent = c.custom ? 'Turn off Developer Mode' : 'Developer Mode…';
+    $('devMode').checked = !!c.custom;
+    const old = c.custom && c.customBase && c.version && c.customBase !== c.version;
+    const note = !c.custom ? '' : state.devUndone ? state.devUndone : old ? `Your copy is from swper ${c.customBase}; swper ${c.version} is installed. Turn this off to use it.`
+      : 'swper runs your own copy. Ask it to change how it works.';
+    $('devNote').textContent = note; $('devNote').classList.toggle('hidden', !note);
+    $('devOpen').classList.toggle('hidden', !c.custom || !!(state.project && state.project.path === c.customDir));
+  }
+  async function setDevMode(on) {
+    if (state.busy) { $('devMode').checked = !!state.cfg.custom; return; }
+    let r;
+    try { r = await call('customize', { on }); }
+    catch (err) { $('devMode').checked = !!state.cfg.custom; $('log').appendChild(el('div', 'notice', 'Developer mode: ' + esc(err.message))); scrollDown(); return; }
+    if (on) { showProject(r.project); state.autoRun = false; $('autoRun').checked = false; newChat(); }
+    else if (state.project && state.project.path === state.cfg.customDir) { await closeProjectQuietly(); newChat(); }
+    await saveChat();
+    if (window.swperBeforeReload) window.swperBeforeReload();
+    location.reload();
+  }
+  $('devMode').onchange = () => setDevMode($('devMode').checked);
+  $('devModeItem').onclick = async () => {
+    $('chatMenu').classList.add('hidden');
+    const on = !(state.cfg && state.cfg.custom);
+    if (on && !(await askYesNo('Developer Mode gives you your own copy of swper, which it changes when you ask: its instructions, its tools, its window. You can turn it off any time to go back to the standard swper.', 'Turn On'))) return;
+    setDevMode(on);
+  };
+  $('devOpen').onclick = async () => {
+    if (state.busy) return;
+    const r = await call('customize', { on: true }).catch(() => null);
+    if (r && r.project) { showProject(r.project); state.autoRun = false; $('autoRun').checked = false; newChat(); showDevMode(); }
+  };
+
   let improveTimer = null, improveShown = '';
   const IMPROVE_PHASE = { done: 'Finished', failed: 'Stopped with an error', stopped: 'Stopped partway' };
   async function refreshImprove() {
     let st = null;
     try { st = await call('improveStatus'); } catch (_) {}   // an older app answers "unknown op"
     const box = $('improveBox');
-    box.classList.toggle('hidden', !(st && st.available && state.project));
-    if (!st || !st.available) return;
+    box.classList.toggle('hidden', !(st && st.available && state.project && devEdition()));
+    if (!st || !st.available || !devEdition()) return;
     $('improveBtn').textContent = st.running ? 'Stop' : 'Run now';
     $('improveNightly').checked = !!st.nightly;
     const note = !st.running && st.nightly ? (st.nightlyNote || 'Next run tonight between 1 and 5 am') : '';
@@ -1522,7 +1580,7 @@
     let steps = 0, phase = 'working';
     const show = () => { status.textContent = `${{ working: 'Working', checking: 'Checking its work', reporting: 'Writing the morning report', done: 'Done' }[phase] || phase} · ${steps} steps · started ${new Date(Date.now()).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`; };
     const started = Date.now();
-    const jobAgent = new SwperAgent.Agent({ baseUrl: state.base, apiKey: state.cfg.key, tools: jt, contextTokens: state.cfg.context, recover: state.recover,
+    const jobAgent = new SwperAgent.Agent({ baseUrl: state.base, apiKey: state.cfg.key, tools: jt, contextTokens: state.cfg.context, recover: state.recover, dev: selfChange(),
       onEvent: e => { if (e.type === 'turn_start') { steps++; show(); } } });
     let r;
     try {
