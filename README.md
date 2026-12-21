@@ -44,6 +44,21 @@ release page: `shasum -a 256 FILE` on Mac and Linux, `Get-FileHash FILE` in Powe
 It can read your files, calendar and mail, but it can't change, send or delete them. In a
 project, every edit shows with an Undo button, and it asks before running a command.
 
+## Your computers, as one
+
+Have a desktop with a big graphics card at home? swper on your laptop notices it, on your
+Tailscale or on the same Wi-Fi, and asks once: *"Would you like to hand this off to BIGRIG?"*
+On Wi-Fi you pair once by typing the 6-digit code it shows, like AirDrop; there are no IP
+addresses, SSH keys or passwords. The bigger computer only does the thinking. Your files stay on
+the laptop, every step still runs there, and if the desktop goes to sleep or starts a game, swper
+finishes the job on the laptop. You can also press **Option+Space** anywhere on the Mac to ask a
+quick question.
+
+For code it works the way you would: it finds the project's own build and test commands
+(`make test`, `cargo test`, `dotnet test`, `swift test`, `npm test`, `ctest`, `fpm test`, …), runs
+them in a sandbox without the internet, reads the errors, fixes them, and saves a checkpoint each
+time they pass, so it can always go back to the last version that worked.
+
 ## Your privacy, in plain words
 
 - **Nothing you type or open is sent anywhere.** The AI model runs on your computer.
