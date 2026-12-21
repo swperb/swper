@@ -143,6 +143,11 @@ impl ModelServer {
             .args(["-m", &model.to_string_lossy(), "--host", "127.0.0.1", "--port", &self.port.to_string(),
                    "--api-key-file", &self.key_file().to_string_lossy(), "--no-webui", "--offline", "--jinja",
                    "-c", &self.context.to_string(), "-np", "1", "-fa", "on",
+                   // Speculation from text already in the conversation: when the model rewrites or
+                   // edits code it has read, most words are guessed and checked in one pass. 4.6-8x
+                   // faster on such answers, the same speed on new text, no extra model or memory
+                   // (EVAL.md, 2026-12-21). SWPER_SPEC=none turns it off.
+                   "--spec-type", &std::env::var("SWPER_SPEC").unwrap_or_else(|_| "ngram-mod".into()),
                    "--reasoning-budget", "2048",
                    "--reasoning-budget-message", "Okay, I have thought enough. Time to answer clearly.",
                    "--sleep-idle-seconds", "300"])

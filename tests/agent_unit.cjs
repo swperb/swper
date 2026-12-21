@@ -448,6 +448,14 @@ const results = e => e.filter(x => x.type === 'tool').map(x => x.result);
     assert.strictEqual(out, 'Done here.');
     assert.ok(/1111/.test(base[0]) && /2222/.test(base[1]), 'the second try goes to this computer');
     assert.ok(events.some(e => e.type === 'notice' && /BIGRIG stopped answering/.test(e.text)), 'the person is told, once, in plain words');
+    // The same command failing twice: the app may offer the stronger computer mid-task.
+    const ev2 = [];
+    fakeModel([[['run_command', { command: 'npm test' }]], [['run_command', { command: 'npm test' }]], 'I could not fix it.']);
+    const failing = { ...tools, run: async () => ({ code: 1, output: 'FAIL: test_page_count' }) };
+    const f = new Agent({ baseUrl: 'http://x', tools: failing, onEvent: e => ev2.push(e) });
+    f.reset('coder', 'p');
+    await f.send('make the tests pass');
+    assert.strictEqual(ev2.filter(e => e.type === 'struggling').length, 1, 'one struggling signal on the second identical failure');
   }
 
   console.log('agent_unit: all checks passed');

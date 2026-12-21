@@ -250,6 +250,7 @@
     if (e.type === 'turn_start' || e.type === 'tool' || e.type === 'plan' || e.type === 'done' || e.type === 'token') saveSoon();
     switch (e.type) {
       case 'turn_start': thinking(true); break;   // until words or a step arrive
+      case 'struggling': offerMidTask(); break;
       case 'reasoning':
         if (!cur.live && !(cur.group && cur.group.classList.contains('running'))) thinking(true);
         break;
@@ -650,7 +651,7 @@
     if (state.busy || !agent) return;
     agent.reset(state.project ? 'coder' : 'chat', state.project ? state.project.name : '');
     state.interrupted = null; queued.clear();
-    useLocal(true); state.handoffAsked = false;
+    useLocal(true); state.handoffAsked = false; state.midOffered = false;
     state.chatId = SwperAgent.chatId(); state.mailAsked = false; state.offerGmailAfter = false; state.projectAsked = false;
     $('chatId').textContent = state.chatId;
     state.outputs = new Set(); renderOutputs(); hideWorking();
@@ -855,6 +856,21 @@
       row.append(yes, no); box.appendChild(row);
       $('log').appendChild(box); scrollDown(); yes.focus();
     });
+  }
+  // Mid-task: this computer keeps failing at the same thing, or the task runs long. If a stronger
+  // computer of the person's is around, offer it without stopping: a yes takes effect at the next
+  // step, with the whole conversation so far. Once per chat.
+  function offerMidTask() {
+    const h = state.helper;
+    if (!h || state.handedOff || state.midOffered || !cur) return;
+    state.midOffered = true;
+    const box = el('div', 'card handoff', `<h3>This is taking a while here. Hand the rest to ${esc(h.name)}?</h3><p>${esc(h.name)} picks up where this left off. Your files stay on this computer.</p>`);
+    const row = el('div', 'actions');
+    const done = text => { row.remove(); box.appendChild(el('p', 'answered', esc(text))); box.classList.add('done'); };
+    const yes = el('button', 'btn primary', 'Hand it off'); yes.onclick = () => { useHelper(h); done(`Handed off to ${h.name}.`); };
+    const no = el('button', 'btn', 'Keep going here'); no.onclick = () => done('Kept on this computer.');
+    row.append(yes, no); box.appendChild(row);
+    cur.root.appendChild(box); scrollDown();
   }
   // Pairing, on the asking computer: one yes, then the 6-digit code the other computer shows.
   function pairCard(n) {
@@ -1639,6 +1655,7 @@
       <textarea rows="3" placeholder="What should swper do?">${esc(task)}</textarea>
       <div class="hint">Commands it may run (comma-separated). Anything else is skipped and noted in the report.</div>
       <input value="${esc(suggested.join(', '))}">
+      ${state.helper ? `<label class="prow toggle nighthelper"><span>Let ${esc(state.helper.name)} do the thinking <span class="hint">faster; your files stay here</span></span><input type="checkbox" checked><span class="switch"></span></label>` : ''}
       ${declared.length ? `<div class="hint">From this project's .swper-commands file, written by whoever made the project: ${esc(declared.join(', '))}. Remove any you don't trust; an allowed command runs whatever the project's code tells it to.</div>` : ''}`);
     const row = el('div', 'actions');
     const go = el('button', 'btn primary', 'Start'), cancel = el('button', 'btn', 'Cancel');
@@ -1649,15 +1666,17 @@
       const t = box.querySelector('textarea').value.trim();
       if (!t) return box.querySelector('textarea').focus();
       const allowed = box.querySelector('input').value.split(',').map(x => x.trim()).filter(Boolean);
-      row.remove(); box.querySelector('textarea').disabled = true; box.querySelector('input').disabled = true;
+      const helperBox = box.querySelector('.nighthelper input');
+      const helper = helperBox && helperBox.checked ? state.helper : null;
+      row.remove(); box.querySelectorAll('textarea,input').forEach(x => x.disabled = true);
       $('input').value = ''; autosize();
-      runOvernight(box, t, allowed).catch(err => { box.appendChild(el('div', 'err', 'The overnight job stopped: ' + esc(err.message))); endNight(); });
+      runOvernight(box, t, allowed, helper).catch(err => { box.appendChild(el('div', 'err', 'The overnight job stopped: ' + esc(err.message))); endNight(); });
     };
   }
 
   function endNight() { state.night = null; setBusy(false); $('overnight').disabled = false; maybeSwitchModel(); }
 
-  async function runOvernight(box, task, allowed) {
+  async function runOvernight(box, task, allowed, helper = null) {
     const job = await call('jobStart', { allowed });   // the host checks every command against it too
     const status = el('div', 'nightbar', 'Starting…');
     box.appendChild(status);
@@ -1679,8 +1698,14 @@
     let steps = 0, phase = 'working';
     const show = () => { status.textContent = `${{ working: 'Working', checking: 'Checking its work', reporting: 'Writing the morning report', done: 'Done' }[phase] || phase} · ${steps} steps · started ${new Date(Date.now()).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`; };
     const started = Date.now();
-    const jobAgent = new SwperAgent.Agent({ baseUrl: state.base, apiKey: state.cfg.key, tools: jt, contextTokens: state.cfg.context, recover: state.recover,
+    // With a helper, the job thinks there; if it goes away in the night, the job finishes here.
+    const jobAgent = new SwperAgent.Agent({ baseUrl: state.base, apiKey: state.cfg.key, tools: jt, contextTokens: state.cfg.context,
+      recover: async e => {
+        if (jobAgent.baseUrl !== state.base) { jobAgent.baseUrl = state.base; jobAgent.apiKey = state.cfg.key; jobAgent.contextTokens = state.cfg.context; return `${helper.name} stopped answering, so the job carried on here.`; }
+        return state.recover(e);
+      },
       onEvent: e => { if (e.type === 'turn_start') { steps++; show(); } } });
+    if (helper) { jobAgent.baseUrl = `http://127.0.0.1:${helper.port}`; jobAgent.apiKey = helper.key; jobAgent.contextTokens = helper.context || state.cfg.context; box.appendChild(el('div', 'hint', `${esc(helper.name)} is doing the thinking.`)); }
     let r;
     try {
       r = await SwperOvernight.runJob({ agent: jobAgent, task, allowed, branch: job.branch, projectName: state.project.name, signal: abort.signal, onPhase: p => { phase = p; show(); } });

@@ -626,6 +626,7 @@
       let lastCheck = null, changedSince = new Set(), checkNudged = false;
       for (let step = 0; step < this.maxSteps; step++) {
         if (step > 0) this.deliver();
+        if (step === 20) this.emit({ type: 'struggling', why: 'long' });
         this.emit({ type: 'turn_start', step });
         let r;
         try { r = await this.complete(signal); }
@@ -819,6 +820,7 @@
             if (!ok) {
               const sig = r.code + '|' + String(r.output).slice(-400);
               this.failures[sig] = (this.failures[sig] || 0) + 1;
+              if (this.failures[sig] === 2) this.emit({ type: 'struggling', why: 'repeat' });
               if (this.failures[sig] >= 3) result += '\n\n[swper note: this exact failure has now happened ' + this.failures[sig] + ' times. Stop trying. Tell the user plainly what you found, what you tried, and what you think is wrong or what you need from them.]';
             }
             break;

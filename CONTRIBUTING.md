@@ -156,7 +156,11 @@ carry answers right away; when a stronger computer of yours is around, swper off
   away returns to this computer; a helper that fails mid-task is caught by the agent's `recover`,
   which switches back and says so in one line.
 - **When it asks.** Project work that builds, scaffolds, refactors, migrates or hunts down a cause,
-  or any request over 700 characters; plain chat only for a very long read. Once per chat.
+  or any request over 700 characters; plain chat only for a very long read. Once per chat. Also
+  mid-task, without stopping: when the same command fails a second time or the task reaches 20
+  steps (the agent's `struggling` event), "This is taking a while here. Hand the rest to BIGRIG?";
+  a yes takes effect at the next step. The overnight card has **Let BIGRIG do the thinking** (on
+  when a helper is there); if BIGRIG goes away in the night, the job finishes on this computer.
 - **Same Wi-Fi, no Tailscale** (`desktop/src/wifi.rs`). Each swper announces `_swper._tcp` over
   mDNS with a random device id, the computer's name, `tier` (compute when it has a 12 GB+ GPU or a
   model above 9B), `vram_gb`, model `size` and `status` (idle/busy). No model names or keys. A

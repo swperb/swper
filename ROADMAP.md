@@ -184,9 +184,11 @@ work. Nothing to set up.
 - **Done:** the same on plain home Wi-Fi with no Tailscale: found over mDNS (`_swper._tcp`), paired
   once with one tap and a 6-digit code shown on the other screen (SPAKE2), then encrypted with a
   stored per-device secret (Noise). A busy graphics card (a game) isn't offered.
+- **Done:** the overnight job hands off too, and a struggling task offers the stronger computer
+  mid-way.
 - **Then:** the bigger model on 16 GB cards (the 35B-A3B with its experts partly in system memory),
-  so BIGRIG thinks harder, not just faster; the overnight job handed off too; several tries checked
-  against the project's build and tests, run on the stronger machine.
+  so BIGRIG thinks harder, not just faster; several tries checked against the project's build and
+  tests, run on the stronger machine.
 
 ## swper anywhere on the computer (2026-12-21)
 - **Done:** Option+Space brings up a small bar anywhere: ask, the answer streams in, "Open in
