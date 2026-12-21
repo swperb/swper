@@ -10,7 +10,7 @@ A release is a set of files attached to a GitHub release tagged `vVERSION`:
 |---|---|---|
 | `swper-desktop-VERSION.dmg` | The Mac download: signed with Developer ID, notarized, stapled | `desktop/release-mac.sh` on a Mac |
 | `swper-desktop-VERSION-macos-aarch64.zip` | The same app, for self-updates | `desktop/release-mac.sh` |
-| `*.msi`, `*-setup.exe` | Windows installers (preview) | CI, published by `.github/workflows/release.yml` |
+| `*-setup.exe` | Windows installer (preview) | CI, published by `.github/workflows/release.yml` |
 | `*.deb`, `*.AppImage` | Linux packages (preview) | CI, published by `release.yml` |
 | `update.json` | The update feed: one signed entry per system | `scripts/update_key.swift` |
 | `SHA256SUMS` | Checksums of the downloads | `desktop/release-mac.sh` |
@@ -57,7 +57,7 @@ The model isn't in any package. On first launch swper downloads it once from the
    The `release` workflow (`.github/workflows/release.yml`) checks the tag matches the version in
    `desktop/tauri.conf.json`, `desktop/Cargo.toml` and `VERSION`, builds the packages with the
    same `desktop` workflow and pinned llama.cpp as every CI run, and attaches the `-setup.exe`,
-   `.msi`, `.deb` and `.AppImage` to the release for that tag, with a `SHA256SUMS` covering every
+   `.deb` and `.AppImage` to the release for that tag, with a `SHA256SUMS` covering every
    file on it. If the release doesn't exist yet it is made as a **prerelease**, so it can't become
    "latest" before the Mac build is on it; if it exists (a draft you made from the Mac), the files
    are added and its `SHA256SUMS` is merged, and its draft state is left to you. To redo a tag:
@@ -65,7 +65,7 @@ The model isn't in any package. On first launch swper downloads it once from the
    Linux desktops warn on first open: label them previews. To let them update themselves, add
    their entries to the same feed (the key never leaves the Mac, so CI can't):
    ```bash
-   swift scripts/update_key.swift add dist/desktop/VERSION/update.json desktop-windows-x86_64 VERSION path/to/swper.msi https://github.com/OWNER/REPO/releases/download/vVERSION/swper.msi
+   swift scripts/update_key.swift add dist/desktop/VERSION/update.json desktop-windows-x86_64 VERSION path/to/swper_VERSION_x64-setup.exe https://github.com/OWNER/REPO/releases/download/vVERSION/swper_VERSION_x64-setup.exe
    swift scripts/update_key.swift verify dist/desktop/VERSION/update.json
    ```
 4. **Check before publishing.** Install the dmg on a Mac (drag to Applications, open: no warning),
@@ -76,10 +76,10 @@ The model isn't in any package. On first launch swper downloads it once from the
    `SHA256SUMS` covers every download:
    ```bash
    cd dist/desktop/VERSION
-   find ci -type f \( -name '*.msi' -o -name '*-setup.exe' -o -name '*.deb' -o -name '*.AppImage' \) -exec cp {} . \;
-   shasum -a 256 *.dmg *.zip *.msi *-setup.exe *.deb *.AppImage > SHA256SUMS
+   find ci -type f \( -name '*-setup.exe' -o -name '*.deb' -o -name '*.AppImage' \) -exec cp {} . \;
+   shasum -a 256 *.dmg *.zip *-setup.exe *.deb *.AppImage > SHA256SUMS
    gh release create vVERSION --draft --title "swper VERSION" --notes-file NOTES.md \
-     *.dmg *.zip *.msi *-setup.exe *.deb *.AppImage update.json SHA256SUMS
+     *.dmg *.zip *-setup.exe *.deb *.AppImage update.json SHA256SUMS
    gh release edit vVERSION --draft=false
    ```
    The notes should repeat the Windows step from the README: the installer isn't code-signed,

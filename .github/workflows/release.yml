@@ -1,7 +1,7 @@
 # Publishes the Windows and Linux packages on GitHub Releases when a version tag (vX.Y.Z) is
 # pushed. It builds them with desktop.yml (the same tests, pinned llama.cpp and settings as every
 # other CI build), checks that the tag matches the version in the source, then attaches
-#   swper_VERSION_x64-setup.exe, swper_VERSION_x64_en-US.msi, *.deb, *.AppImage
+#   swper_VERSION_x64-setup.exe, *.deb, *.AppImage
 # and a SHA256SUMS that covers every file on the release.
 #
 # If the release already exists (for example a draft made on the release Mac with the dmg on it),
@@ -101,11 +101,10 @@ jobs:
       - name: Gather the packages
         run: |
           mkdir out
-          find ci -type f \( -name '*.msi' -o -name '*-setup.exe' -o -name '*.deb' -o -name '*.AppImage' \) -exec cp {} out/ \;
+          find ci -type f \( -name '*-setup.exe' -o -name '*.deb' -o -name '*.AppImage' \) -exec cp {} out/ \;
           ls -l out
           # Every release must carry the Windows installers: that's what this workflow is for.
           compgen -G 'out/*-setup.exe' >/dev/null || { echo "::error::no Windows setup.exe was built"; exit 1; }
-          compgen -G 'out/*.msi' >/dev/null || { echo "::error::no Windows .msi was built"; exit 1; }
 
       - name: Release notes (for a new release)
         run: |
@@ -114,8 +113,7 @@ jobs:
 
           **Windows:** run \`swper_${VERSION}_x64-setup.exe\`. It installs for you alone, with no admin
           prompt. It isn't code-signed yet, so the first time Windows shows "Windows protected your
-          PC": click **More info**, then **Run anyway**. The \`.msi\` is the same app for managed
-          installs. An NVIDIA card with 8 GB or more makes it fast: swper runs llama.cpp's CUDA
+          PC": click **More info**, then **Run anyway**. An NVIDIA card with 8 GB or more makes it fast: swper runs llama.cpp's CUDA
           build on it (driver 551.61 or newer), and the Vulkan build where CUDA can't run. The
           first start on an RTX 50 card takes a few extra minutes while the driver prepares the
           GPU code; later starts are quick. Without a GPU it runs on the processor, more slowly.
