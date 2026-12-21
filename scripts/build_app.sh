@@ -71,6 +71,11 @@ QUICK_URL=https://huggingface.co/bartowski/Qwen_Qwen3.5-4B-GGUF/resolve/4168f45a
 TINY_FILE=Qwen_Qwen3.5-2B-Q4_K_M.gguf TINY_BYTES=1396198496
 TINY_SHA=57a1085840f497d764a7fc5d346922dbde961efb54cc792ea81d694fd846a1d8
 TINY_URL=https://huggingface.co/bartowski/Qwen_Qwen3.5-2B-GGUF/resolve/7d26695454df6de5fbcce2e58681e62dae06ce43/Qwen_Qwen3.5-2B-Q4_K_M.gguf
+# The big model, for Macs with 64 GB or more (HardwareProfile.fit): never on the disk image (it is
+# 38 GB), always downloaded behind the 9B, which answers meanwhile. Same file as desktop/models.json.
+BIG_FILE=Qwen_Qwen3.5-35B-A3B-Q8_0.gguf BIG_BYTES=37812647744
+BIG_SHA=aab4d944b2d2cf26bfad662f3ee0a0a55511dfc2eb6d7454c4a172662a9213c8
+BIG_URL=https://huggingface.co/bartowski/Qwen_Qwen3.5-35B-A3B-GGUF/resolve/3d2a22d4eb631b9c8fd2be94599dc2fd84b4a595/Qwen_Qwen3.5-35B-A3B-Q8_0.gguf
 if [[ -n $QUICK ]]; then
   [[ -n ${SWPER_SKIP_MODEL_COPY:-} ]] || cp -c "$QUICK" "$MODELDIR/" 2>/dev/null || cp "$QUICK" "$MODELDIR/"
   QUICK_FILE=${QUICK:t}; QUICK_BYTES=$(stat -f %z "$QUICK")
@@ -85,7 +90,11 @@ ${QUICK_URL:+  <key>SwperQuickModelURL</key><string>$QUICK_URL</string>}
   <key>SwperTinyModelFile</key><string>$TINY_FILE</string>
   <key>SwperTinyModelBytes</key><string>$TINY_BYTES</string>
   <key>SwperTinyModelSHA256</key><string>$TINY_SHA</string>
-  <key>SwperTinyModelURL</key><string>$TINY_URL</string>"
+  <key>SwperTinyModelURL</key><string>$TINY_URL</string>
+  <key>SwperBigModelFile</key><string>$BIG_FILE</string>
+  <key>SwperBigModelBytes</key><string>$BIG_BYTES</string>
+  <key>SwperBigModelSHA256</key><string>$BIG_SHA</string>
+  <key>SwperBigModelURL</key><string>$BIG_URL</string>"
 
 # Optional extras, from the environment:
 #   SWPER_GOOGLE_CLIENT_ID / SWPER_GOOGLE_CLIENT_SECRET  a Google OAuth "Desktop app" client, for Connect Gmail
@@ -95,6 +104,11 @@ ${QUICK_URL:+  <key>SwperQuickModelURL</key><string>$QUICK_URL</string>}
 #                     default: the Hugging Face file at a fixed commit, for the standard 9B model
 xml() { print -r -- "${1//&/&amp;}" | sed -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 EXTRA_PLIST=""
+# SWPER_EDITION=dev: a dev edition that may change itself (scripts/self_build.sh sets it). Releases leave it out.
+if [[ ${SWPER_EDITION:-} == dev ]]; then
+  EXTRA_PLIST+="  <key>SwperEdition</key><string>dev</string>
+"
+fi
 if [[ -n ${SWPER_GOOGLE_CLIENT_ID:-} ]]; then
   EXTRA_PLIST+="  <key>SwperGoogleClientID</key><string>$(xml "$SWPER_GOOGLE_CLIENT_ID")</string>
   <key>SwperGoogleClientSecret</key><string>$(xml "${SWPER_GOOGLE_CLIENT_SECRET:-}")</string>
@@ -160,7 +174,7 @@ $QUICK_PLIST
 $EXTRA_PLIST  <key>NSCalendarsUsageDescription</key><string>swper reads your calendar to answer questions about your schedule. It never changes events, and nothing leaves this Mac.</string>
   <key>NSCalendarsFullAccessUsageDescription</key><string>swper reads your calendar to answer questions about your schedule. It never changes events, and nothing leaves this Mac.</string>
   <key>NSAppleEventsUsageDescription</key><string>swper searches and reads Apple Mail to answer questions about your email. It never sends, deletes or changes mail, and nothing leaves this Mac.</string>
-  <key>NSHumanReadableCopyright</key><string>Free software. Models: Qwen3.5-9B and Qwen3.5-4B (Apache-2.0). Runtime: llama.cpp (MIT).</string>
+  <key>NSHumanReadableCopyright</key><string>Free software. Models: Qwen3.5-35B-A3B, Qwen3.5-9B, Qwen3.5-4B and Qwen3.5-2B (Apache-2.0). Runtime: llama.cpp (MIT).</string>
 </dict></plist>
 EOF
 [[ -f assets/swper.icns ]] && cp assets/swper.icns "$C/Resources/swper.icns"

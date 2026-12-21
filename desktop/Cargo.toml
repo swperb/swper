@@ -1,6 +1,6 @@
 [package]
 name = "swper-desktop"
-version = "0.1.0"
+version = "0.1.2"
 edition = "2021"
 description = "swper for Mac, Windows and Linux (Tauri host for web/)"
 license = "MIT"
@@ -32,6 +32,9 @@ strip = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

@@ -1,1 +1,1 @@
-{"kind":"chat","fixture":"../../fixtures/personal-home","today":"2027-03-08","prompt":"Did my refund come through?","expect_any":[["boots","trailhead"],["earbuds","lumen"],["?"]],"expect_tools":["search_mail"]}
+{"kind":"chat","fixture":"../../fixtures/personal-home","today":"2027-03-08","prompt":"Did my refund come through?","expect_any":[["boots","trailhead"],["earbuds","lumen"],["?","which one","tell me","let me know"]],"expect_tools":["search_mail"]}

@@ -2,14 +2,17 @@
 # The person's half of building swper with swper: run from Terminal, never by swper.
 #
 #   scripts/self_promote.sh try       open the test app from build/self (built by self_build.sh)
-#   scripts/self_promote.sh install   make it the swper you use: ~/Applications/swper.app
+#   scripts/self_promote.sh install   make it the swper you use (/Applications/swper.app, or ~/Applications)
 #   scripts/self_promote.sh rollback  put the swper you used before back
 #
 # install keeps the previous copy at ~/Applications/.swper-previous.app.
 set -euo pipefail
 cd "${0:A:h}/.."
 APP=build/self/swper.app
-DEST=${SWPER_INSTALL_DIR:-$HOME/Applications}/swper.app
+# Where the swper you use is: /Applications when it's there (where the download goes), else ~/Applications.
+if [[ -n ${SWPER_INSTALL_DIR:-} ]]; then DEST=$SWPER_INSTALL_DIR/swper.app
+elif [[ -d /Applications/swper.app && -w /Applications ]]; then DEST=/Applications/swper.app
+else DEST=$HOME/Applications/swper.app; fi
 PREV=${DEST:h}/.swper-previous.app
 
 fail() { print -r -- "FAILED: $*" >&2; exit 1; }
@@ -25,7 +28,7 @@ case ${1:-} in
   try)
     need_built
     print -r -- "Opening the test app ($(cat build/self/BUILT_FROM 2>/dev/null || print -r -- 'unknown build'))."
-    print -r -- "It shares your models folder with your usual swper, so nothing is downloaded."
+    print -r -- "It uses the model your usual swper already has running, so it doesn't load it twice."
     open -n "$APP" ;;
   install)
     need_built

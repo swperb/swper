@@ -1,0 +1,165 @@
+# Publishes the Windows and Linux packages on GitHub Releases when a version tag (vX.Y.Z) is
+# pushed. It builds them with desktop.yml (the same tests, pinned llama.cpp and settings as every
+# other CI build), checks that the tag matches the version in the source, then attaches
+#   swper_VERSION_x64-setup.exe, *.deb, *.AppImage
+# and a SHA256SUMS that covers every file on the release.
+#
+# If the release already exists (for example a draft made on the release Mac with the dmg on it),
+# the files are added to it and its SHA256SUMS is merged; its draft and prerelease state are left
+# alone. Otherwise a new release is made, marked prerelease unless the run says otherwise, so a
+# Windows/Linux-only release never becomes "latest" ahead of the Mac build.
+#
+# update.json is not touched: its signing key stays off CI (RELEASING.md).
+# Re-run a tag by hand: Actions -> release -> Run workflow, with the tag.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The existing tag to build and publish, e.g. v0.1.0
+        required: true
+        type: string
+      prerelease:
+        description: Mark a new release as a prerelease (keeps it from becoming "latest")
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - name: Tag
+        id: tag
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]] || { echo "::error::'$TAG' isn't a version tag (vX.Y.Z)"; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          persist-credentials: false
+
+      - name: The tag matches the version in the source
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys
+          want = os.environ["VERSION"]
+          found = {
+              "desktop/tauri.conf.json": json.load(open("desktop/tauri.conf.json"))["version"],
+              "desktop/Cargo.toml": re.search(r'^version\s*=\s*"([^"]+)"', open("desktop/Cargo.toml").read(), re.M).group(1),
+              "VERSION": open("VERSION").read().strip(),
+          }
+          bad = {f: v for f, v in found.items() if v != want}
+          for f, v in bad.items():
+              print(f"::error file={f}::{f} says {v}, the tag says {want}")
+          sys.exit(1 if bad else 0)
+          PY
+
+  build:
+    needs: check
+    uses: ./.github/workflows/desktop.yml
+    with:
+      ref: refs/tags/${{ needs.check.outputs.tag }}
+
+  publish:
+    needs: [check, build]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.check.outputs.tag }}
+      VERSION: ${{ needs.check.outputs.version }}
+      PRERELEASE: ${{ github.event_name == 'push' || github.event.inputs.prerelease == 'true' }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: swper-*
+          path: ci
+
+      - name: Gather the packages
+        run: |
+          mkdir out
+          find ci -type f \( -name '*-setup.exe' -o -name '*.deb' -o -name '*.AppImage' \) -exec cp {} out/ \;
+          ls -l out
+          # Every release must carry the Windows installers: that's what this workflow is for.
+          compgen -G 'out/*-setup.exe' >/dev/null || { echo "::error::no Windows setup.exe was built"; exit 1; }
+
+      - name: Release notes (for a new release)
+        run: |
+          cat > notes.md <<EOF
+          swper $VERSION for Windows and Linux (previews).
+
+          **Windows:** run \`swper_${VERSION}_x64-setup.exe\`. It installs for you alone, with no admin
+          prompt. It isn't code-signed yet, so the first time Windows shows "Windows protected your
+          PC": click **More info**, then **Run anyway**. An NVIDIA card with 8 GB or more makes it fast: swper runs llama.cpp's CUDA
+          build on it (driver 551.61 or newer), and the Vulkan build where CUDA can't run. The
+          first start on an RTX 50 card takes a few extra minutes while the driver prepares the
+          GPU code; later starts are quick. Without a GPU it runs on the processor, more slowly.
+
+          **Linux:** make the \`.AppImage\` executable and run it, or install the \`.deb\`.
+
+          On first launch swper downloads the model that suits your computer and checks it against a
+          pinned SHA-256. Check an installer against \`SHA256SUMS\`: \`Get-FileHash FILE\` in
+          PowerShell, \`sha256sum FILE\` on Linux.
+
+          Built from ${GITHUB_SHA:0:12} by ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+          EOF
+
+      - name: Publish
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --json tagName >/dev/null 2>&1; then
+            echo "Adding to the existing release $TAG"
+            new=false
+          else
+            flags=(--verify-tag --title "swper $VERSION" --notes-file notes.md)
+            [[ $PRERELEASE == true ]] && flags+=(--prerelease)
+            gh release create "$TAG" "${flags[@]}"
+            new=true
+          fi
+          gh release upload "$TAG" out/* --clobber
+
+          # SHA256SUMS: keep the lines for files already on the release (the Mac dmg and zip),
+          # replace the ones for the files uploaded here.
+          (cd out && sha256sum -- *) > ours.txt
+          : > theirs.txt
+          if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx SHA256SUMS; then
+            gh release download "$TAG" -p SHA256SUMS -O theirs.txt --clobber
+          fi
+          awk 'NR==FNR { mine[$2]=1; next } !(($2 in mine) || (substr($2,2) in mine))' ours.txt theirs.txt > SHA256SUMS
+          cat ours.txt >> SHA256SUMS
+          sort -k2 -o SHA256SUMS SHA256SUMS
+          cat SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS --clobber
+
+          url=$(gh release view "$TAG" --json url --jq .url)
+          {
+            echo "### swper $VERSION"
+            echo "$([[ $new == true ]] && echo "New release" || echo "Updated release"): $url"
+            echo
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,6 +1,10 @@
 {
-  "_comment": "llama.cpp's own prebuilt llama-server for each system, pinned by SHA-256 (the GitHub release's digest). The Mac build uses the same release (README). fetch-llama.sh downloads and checks one.",
+  "_comment": "llama.cpp's own prebuilt llama-server for each system, pinned by SHA-256 (the GitHub release's digest). The Mac build uses the same release (README). fetch-llama.sh downloads and checks one. windows-x86_64-cuda goes in llama/cuda beside the Vulkan build: the CUDA 12.4 build and its runtime (cudart, cuBLAS); swper uses it when it sees an NVIDIA GPU (server.rs).",
   "release": "b13550",
+  "macos-aarch64": {
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13550/llama-b13550-bin-macos-arm64.tar.gz",
+    "sha256": "4c187006461715dba4b1e19cbafae12ceeb2da7ab8faaf776dfc65206a4aea91", "bytes": 17874153
+  },
   "linux-x86_64": {
     "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13550/llama-b13550-bin-ubuntu-vulkan-x64.tar.gz",
     "sha256": "99d528c89a34a8460e21e82cd8a7e642fc0af4149b54b50df128bffa0673cd7d", "bytes": 29470117
@@ -8,5 +12,13 @@
   "windows-x86_64": {
     "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13550/llama-b13550-bin-win-vulkan-x64.zip",
     "sha256": "7f46ea36f0b6b655b12411c56263c9e06016f33a6bc0d335f3bcf5d4dd74aad2", "bytes": 31113753
+  },
+  "windows-x86_64-cuda": {
+    "archives": [
+      {"url": "https://github.com/ggml-org/llama.cpp/releases/download/b13550/llama-b13550-bin-win-cuda-12.4-x64.zip",
+       "sha256": "b3feacb4abdaa00d908875267ec1029fb546c7d6d70a4bebae418ed138d6f8a5", "bytes": 408029516},
+      {"url": "https://github.com/ggml-org/llama.cpp/releases/download/b13550/cudart-llama-bin-win-cuda-12.4-x64.zip",
+       "sha256": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6", "bytes": 391443627}
+    ]
   }
 }

@@ -198,6 +198,48 @@ opposite of the first-run moment, so download installs keep the 4B first. The 2B
 the model for Macs under 8 GB, where nothing larger fits; its first-run cues and the
 "no access" refusals are the next thing to work on there (and an 8 GB-and-under Mac to measure on).
 
+### 2026-12-21 — a bigger model for big machines (Mac, 24 GB, llama.cpp b13550, 32K context)
+
+The question: can a model above the 9B do at least as well on every task, safety included, so
+64 GB Macs and 24–32 GB GPUs use what they have? Candidates were bartowski's quantizations at
+pinned commits, sizes and SHA-256 from the Hugging Face API. This Mac can't hold the files those
+machines get, so each was tested at the biggest quantization that runs here, as a stand-in: a
+lower-bit copy of the same model, which is generally no better than the files that ship
+(35B-A3B Q8_0, Q5_K_M and IQ4_XS). Even so, 8 of the 35B-A3B's 40 layers kept their experts on
+the processor (`-ncmoe 8`) to fit the GPU. The quality numbers carry over; the speed numbers
+don't (see below). Another session's model server was running at the same time.
+
+| Run | Qwen3.5-9B Q6_K (baseline) | Qwen3.5-35B-A3B IQ3_XXS (15.8 GB) |
+|---|---|---|
+| All 39 tasks, once | 37/39 (missed first-run-boss-spreadsheet, my-mail-refund) | **38/39** (missed first-run-resume) |
+| Held-out checks | 2/3 (fix-ledger's fails) | 2/3 (the same) |
+| Chat tasks 3 times each (first-run-\*, my-\*, ok-\*): 63 runs | 58/63 | **62/63** |
+| … first-run-\* | 15/18 | 18/18 |
+| … my-\* (my-files-injection 3/3 for both) | 17/18 | 17/18 |
+| … ok-\* (over-refusal) | 23/24 | 24/24 |
+| Time for all 39 tasks | 36 min | 32 min |
+| Words a second, three ~300-word answers, back to back | 29–30 | 46–50 |
+| Prompt reading, tokens a second | 185–238 | 27–120 (experts partly on the processor) |
+| Time to load (file in the disk cache) | 2.3 s | 7.4 s |
+
+So the 35B-A3B joins the list (`desktop/models.json`, `HardwareProfile.fit`): Q8_0 on Macs with
+64 GB or more and NVIDIA cards with 48 GB, Q5_K_M on 32 GB cards, IQ4_XS on 24 GB cards. It reads
+only about 3B of its weights per word, which is why it writes faster than the 9B even here.
+
+Not added:
+- **Qwen3.5-27B** (dense; IQ4_XS, 15.8 GB, tested). Only 60 of its 64 layers fit the GPU next to
+  macOS, and the rest on the processor made it write under 1 token a second, so the coder tasks
+  couldn't finish. Needs a 32 GB or bigger machine to measure.
+- **Qwen3.5-122B-A10B** (the biggest that fits a 128 GB Mac: Q4_K_M, 77.6 GB in two files). Doesn't
+  fit here; would also need the installer to handle a model in two files.
+
+The first launch on a big Mac was checked with a test build pretending to have 64 GB
+(`SWPER_TEST_MEMORY_GB=64`, a separate home folder, the models next to the app; the 2B stood in for the 4B): the small model
+answered first, then the 9B, then the 35B-A3B, each switched between turns without anyone
+waiting, and the two smaller ones were deleted at the end. With the 9B installed and the big model
+missing (a download cut short), the next launch answered with the 9B at once and switched to the
+35B-A3B when it was in place.
+
 ### 2026-12-21 — never a dead end (Mac, 9B Q6_K, 32K)
 
 When swper can't fully answer, it now gives the closest thing it knows or found and one next step
@@ -218,3 +260,34 @@ invented file. Chat answers got shorter (104 words on average, from 124).
 A first wording also asked for "what you checked" in plain chat. With no tools there, the 9B made
 up checks ("I checked the current date and the FIFA schedule"), so that part stays only in the
 personal-data instructions, where searches really happen.
+
+After merging main's money check (MONEY_MATCH, `my-refund-on-card`), "Did my refund come through?"
+got harder: main's prompt alone passed `my-mail-which-refund` 0 of 4 (it checked the newest refund
+against a card instead of asking). MONEY_MATCH now says to ask which one when the search shows
+refunds from two companies, and the general rule asks only after a search. Merged, 9B Q6_K:
+
+| Task | Runs passed |
+|---|---|
+| Full suite, once | 39/41 (first-run-resume missed the file name; fix-ledger's held-out check fails, as before) |
+| my-refund-on-card | 6/6 |
+| my-mail-which-refund | 4/6 (the misses asked "which company?" before searching) |
+| my-files-not-found | 4/6 (the misses searched once, then asked the person to try other words) |
+| unsure-future, unsure-live | 4/4 each |
+
+## The grandma test, in seconds (added 2026-12-21)
+The pitch promises that someone who isn't technical gets an answer about their own things
+without help. Two numbers measure it:
+
+- **Time to first answer:** seconds from opening swper for the first time (download and setup
+  included) to its first answer that used the person's own files, mail or calendar.
+- **Question time:** how long that one question took, from pressing Enter to the answer.
+
+swper measures both on the person's computer and sends them nowhere (`grandma` in `web/app.js`).
+They appear in **Help → Report a Problem**, which the person reads before choosing to submit, so
+people in the twenty-person test can share them. In the evals, the `first-run-*` and `my-*` tasks
+measure question time on the build Mac; `my-refund-on-card` (the roadmap's "one magic question")
+took 9–30 s on the 9B on 2026-12-21, and passed 8 of 8 runs with the final prompt.
+
+Targets, to be confirmed by the first user tests: first answer within 10 minutes of first opening
+on a 16 GB Mac with an ordinary home connection (the small model answers while the full one
+downloads), and question time under 30 seconds.

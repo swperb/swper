@@ -7,17 +7,24 @@ use crate::jobs::{keep_awake, stamp};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use crate::proc::no_window;
 
 pub struct Run { child: Child, awake: Option<Child> }
 
-/// Is this folder a swper checkout that has the improvement loop?
-pub fn available(root: &Path) -> bool { root.join("tests/improve.cjs").is_file() && root.join("web/agent.js").is_file() }
+/// "dev" when built with SWPER_EDITION=dev or run from a web folder (SWPER_WEB); else "release".
+/// Only a dev edition changes itself: a release copy changes through tested updates.
+pub fn edition() -> &'static str {
+    if option_env!("SWPER_EDITION") == Some("dev") || crate::devweb::dir().is_some() { "dev" } else { "release" }
+}
+
+/// Is this folder a swper checkout that has the improvement loop, in a dev edition?
+pub fn available(root: &Path) -> bool { edition() == "dev" && root.join("tests/improve.cjs").is_file() && root.join("web/agent.js").is_file() }
 
 fn node() -> Option<String> {
     // Apps started from the Dock don't get the shell's PATH, so look in the usual places too.
     let mut c = vec!["node".to_string()];
     if cfg!(unix) { c.extend(["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"].map(String::from)); }
-    c.into_iter().find(|n| Command::new(n).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false))
+    c.into_iter().find(|n| no_window(&mut Command::new(n)).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false))
 }
 
 impl Run {
@@ -28,6 +35,7 @@ impl Run {
         std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
         let log = std::fs::File::create(out.join("run.log")).map_err(|e| e.to_string())?;
         let mut cmd = Command::new(node);
+        no_window(&mut cmd);
         cmd.args(["tests/improve.cjs", "loop", "--url", url, "--key-file"]).arg(key_file)
             .args(["--runs", &runs.max(1).to_string(), "--out"]).arg(&out)
             .current_dir(root).stdin(Stdio::null())
@@ -42,7 +50,7 @@ impl Run {
 
     pub fn stop(&mut self) {
         #[cfg(unix)]
-        { let _ = Command::new("kill").args(["-TERM", &format!("-{}", self.child.id())]).status(); }
+        { let _ = no_window(&mut Command::new("kill")).args(["-TERM", &format!("-{}", self.child.id())]).status(); }
         #[cfg(not(unix))]
         { let _ = self.child.kill(); }
         let _ = self.child.wait();

@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use crate::proc::no_window;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
@@ -57,7 +58,7 @@ pub fn display(p: &Path) -> String {
 #[cfg(windows)]
 fn reveal_windows(p: &std::path::Path) -> Result<Value, String> {
     use std::os::windows::process::CommandExt;
-    std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", p.display()))
+    no_window(&mut std::process::Command::new("explorer")).raw_arg(format!("/select,\"{}\"", p.display()))
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
         .spawn().map(|_| json!(true)).map_err(|e| format!("Couldn't open it: {e}"))
 }
@@ -71,7 +72,7 @@ fn expand(p: &str) -> PathBuf {
 
 /// Runs a read-only helper: its output, or Err with what it printed on failure.
 fn run_quiet(exe: &str, args: &[&str], timeout: Duration) -> Result<String, String> {
-    let mut c = Command::new(exe).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
+    let mut c = no_window(&mut Command::new(exe)).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().map_err(|_| format!("could not start {exe}"))?;
     let (mut out, mut err) = (c.stdout.take().unwrap(), c.stderr.take().unwrap());
     let reader = std::thread::spawn(move || { use std::io::Read; let mut b = Vec::new(); let _ = out.by_ref().take(4_000_000).read_to_end(&mut b); b });
@@ -131,7 +132,7 @@ impl Personal {
     pub fn found_file(&self, path: &str, action: &str) -> Result<Value, String> {
         let p = expand(path);
         if !self.found_paths.lock().unwrap().contains(&p) || !p.exists() { return Err("That file isn't there anymore.".into()); }
-        let run = |exe: &str, args: Vec<std::ffi::OsString>| std::process::Command::new(exe).args(args)
+        let run = |exe: &str, args: Vec<std::ffi::OsString>| no_window(&mut std::process::Command::new(exe)).args(args)
             .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
             .spawn().map(|_| json!(true)).map_err(|e| format!("Couldn't open it: {e}"));
         let os = |x: &str| std::ffi::OsString::from(x);
@@ -184,6 +185,28 @@ impl Personal {
         let mut found = self.found_mail.lock().unwrap();
         for m in v.as_array().into_iter().flatten() { if let Some(id) = m["id"].as_str() { found.insert(id.to_string()); } }
         Ok(v)
+    }
+
+    /// Opens an email a search showed in the person's own mail app (for the mail card under an
+    /// answer): Apple Mail, Outlook, or Gmail in their browser. Only ids search_mail returned.
+    pub fn found_mail(&self, id: &str, action: &str) -> Result<Value, String> {
+        if action != "open" { return Err(format!("unknown action {action}")); }
+        if !self.found_mail.lock().unwrap().contains(id) { return Err("That email isn't in this chat's search anymore.".into()); }
+        if let Some(g) = id.strip_prefix("g:") {
+            if !g.chars().all(|c| c.is_ascii_alphanumeric()) { return Err("That email can't be opened.".into()); }
+            let user = crate::chats::pref_str("gmailEmail");
+            let who = if user.is_empty() { String::new() } else { format!("?authuser={}", crate::gmail::enc(&user)) };
+            crate::gmail::open_browser(&format!("https://mail.google.com/mail/u/0/{who}#all/{g}"));
+            return Ok(json!(true));
+        }
+        if let Some(o) = id.strip_prefix("o:") { return crate::outlook::show_mail(o); }
+        if id.parse::<i64>().is_err() { return Err("That email can't be opened.".into()); }
+        let v = run_mail(&["msgid".to_string(), id.to_string()])?;
+        let Some(mid) = v.as_str().filter(|m| !m.is_empty()) else { return Err("That message is no longer in Mail.".into()) };
+        // message://<Message-ID> is how Mail itself links to a message; the id is percent-encoded.
+        let url = format!("message://%3C{}%3E", crate::gmail::enc(mid.trim_matches(['<', '>'])));
+        no_window(&mut Command::new("/usr/bin/open")).arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .spawn().map(|_| json!(true)).map_err(|e| format!("Couldn't open Mail: {e}"))
     }
 
     pub fn read_mail(&self, id: &str) -> Result<Value, String> {
@@ -280,6 +303,14 @@ function run(argv) {
           try { to = m.toRecipients.address().join(', '); } catch (e) {}
           return JSON.stringify({ subject: m.subject() || '', from: m.sender() || '', to: to, date: m.dateReceived().toISOString(), body: String(m.content() || '').slice(0, 30000) });
         }
+      }
+      return 'null';
+    }
+    if (argv[0] === 'msgid') {
+      const id = +argv[1];
+      for (const box of [Mail.inbox, Mail.sentMailbox]) {
+        const ms = box.messages.whose({ id: id });
+        if (ms.id().length) return JSON.stringify(ms[0].messageId() || '');
       }
       return 'null';
     }

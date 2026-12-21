@@ -115,14 +115,20 @@ scripts/self_build.sh setup path/to/llama-bXXXX-bin-macos-arm64/   # model defau
 change, or press 🌙 for an overnight job. The overnight card suggests `scripts/self_build.sh`
 (from `.swper-commands`), so the job can check its own work.
 
-- `scripts/self_build.sh` runs the checks (JS syntax, `tests/agent_unit.cjs`, a Swift typecheck),
-  then builds a test app at `build/self/swper.app` in about 10–25 s: Apple Silicon only, ad-hoc
-  signed, no model copy (it uses the one in `~/Library/Application Support/swper/models` and its saved
-  hash). It writes only inside the checkout and a temp folder and needs no network, so it passes
-  the overnight rules. `scripts/self_build.sh check` runs only the checks.
+- Changing only swper's instructions, tools or window? You don't need a build: turn on
+  **Developer Mode** (swper menu; on Windows and Linux, the ⋯ menu) and ask swper to change
+  itself. It works on its own copy of `web/`, asks before each edit, reloads in place, and undoes
+  a change that keeps it from starting.
+- `scripts/self_build.sh` runs the checks (JS syntax, `tests/agent_unit.cjs`, the app compiles),
+  then builds the desktop app as a dev edition at `build/self/swper.app`: the same app that ships,
+  with Developer Mode and Improve swper, and no update checks (an update would replace it with the
+  release). A few minutes the first time, then faster. It uses the model your usual swper has
+  running instead of loading it again. It writes only inside the checkout, a temp folder and
+  cargo's cache, so it passes the overnight rules. `scripts/self_build.sh check` runs only the checks.
 - `scripts/self_promote.sh` is yours, run from Terminal (it refuses to run without one, so swper can't
-  run it): `try` opens the test app next to your usual swper; `install` makes it your swper at
-  `~/Applications/swper.app`, keeping the previous copy; `rollback` puts that copy back.
+  run it): `try` opens the test app next to your usual swper; `install` makes it your swper
+  (`/Applications/swper.app`, or `~/Applications` when that's where it is), keeping the previous
+  copy; `rollback` puts that copy back.
 
 A typical loop: keep the overnight job's branch, merge it, `scripts/self_build.sh`,
 `scripts/self_promote.sh try`, and when it's good, `scripts/self_promote.sh install`. The swper you
@@ -138,8 +144,9 @@ Personal computers won by letting many people do small jobs on modest machines a
 - The model is not inside the app. Before an app's first launch, macOS checks its code signature and runs an XProtect scan over the whole bundle. With the 8 GB model inside, that took 35–40 s with nothing on screen, and the process existed but no window appeared. So the disk image carries the model in a hidden `.model` folder. On first launch the window appears at once, and swper copies the model to `~/Library/Application Support/swper/models/`, checking its SHA-256 as it copies, with a progress bar (about 15–60 s). If the disk image is no longer open, swper asks for it and carries on when it appears. `SWPER_MODEL` skips all of this. Uninstalling means deleting that folder as well as the app.
 - Chats are saved on this Mac and listed under **Recents** in the sidebar, newest first. Click one to pick it up where it left off (with its project folder, if it's one you opened before and it's still there); the x next to it deletes it for good. If swper crashes or is killed mid-task, the chat comes back with **Resume** and **Retry**. Chats live in `~/Library/Application Support/swper/chat/` (`history/` and `transcripts/`), readable only by you, and never leave this Mac.
 - Mail goes through Apple Mail's scripting interface (macOS asks once to let swper control Mail). It searches subjects and senders of the inbox and sent mail, then reads the messages found. If Mail wasn't open it opens briefly and closes again. Other mail apps and webmail aren't covered. Why not read the mail files directly: macOS keeps `~/Library/Mail` behind Full Disk Access (a trip to System Settings that unlocks everything on the disk), and Spotlight doesn't give mail messages to other apps.
-- File search covers what Spotlight indexes in the home folder (not `~/Library`, hidden folders or apps). macOS asks once per protected folder (Desktop, Documents, Downloads). `.xlsx` and `.numbers` files are found, but their contents can't be read yet.
+- File search covers what Spotlight indexes in the home folder (not `~/Library`, hidden folders or apps). macOS asks once per protected folder (Desktop, Documents, Downloads).
 - Calendar and mail permissions are tied to the app's signature. With ad-hoc signing, a rebuilt app asks again.
-- Spreadsheets: CSV only. `.xlsx` and `.numbers` need File > Export > CSV first.
+- Spreadsheets (`desktop/src/sheets.rs`): CSV, `.xlsx` and `.ods` are read directly, each sheet as rows with dates written as dates. A `.numbers` file is read on a Mac with Numbers installed: Numbers exports a copy as `.xlsx` into a temporary folder (macOS asks once to let swper use Numbers), and the person's file is never saved. Old `.xls` files can't be read yet.
+- Scanned PDFs (no text layer) are read from the page images, up to 30 pages: Apple's Vision on a Mac, `pdftoppm` and `tesseract` on Linux when installed, not yet on Windows. The text says it came from a scan, so the model treats its numbers with care.
 - On timeout, only the top shell process is killed. Background children of a command can survive.
 - Apple Silicon Macs with 16 GB or more; other Macs get a plain explanation. The Windows and Linux builds are previews. The agent loop and test harness already run on Windows.

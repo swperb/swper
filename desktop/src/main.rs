@@ -3,8 +3,10 @@
 // what is ported so far.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod access;
 mod calendar;
 mod chats;
+mod custom;
 mod devweb;
 mod docs;
 mod gmail;
@@ -15,9 +17,11 @@ mod jobs;
 mod menu;
 mod outlook;
 mod paths;
+mod proc;
 mod report;
 mod personal;
 mod server;
+mod sheets;
 mod tools;
 mod updater;
 
@@ -45,10 +49,14 @@ fn config_json(host: &Host) -> Value {
         "memoryGB": sv.hardware.memory_gb, "context": sv.context,
         "model": sv.model.as_ref().and_then(|m| m.file_stem()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
         "quick": *host.quick.lock().unwrap(),
+        // Using the model server another swper on this computer started (server.rs).
+        "sharedModel": sv.shared.is_some(),
         // Which size of model this computer keeps (installer::pick): the page words its hints by it.
         "tier": host.installer.expected.as_ref().map(|e| if e.file.contains("-2B") { "tiny" } else if e.file.contains("-4B") { "small" } else { "full" }).unwrap_or(""),
         "version": env!("CARGO_PKG_VERSION"), "os": std::env::consts::OS,
-        "canReport": report::issues_url().is_some(), "dev": devweb::dir().is_some(), "host": "tauri",
+        "canReport": report::issues_url().is_some(), "dev": devweb::dir().is_some(), "edition": improve::edition(), "host": "tauri",
+        // Customize swper (custom.rs): running the person's own copy, where it is, what release it came from.
+        "custom": custom::on(), "customDir": custom::dir().canonicalize().unwrap_or_else(|_| custom::dir()).to_string_lossy(), "customBase": custom::base(),
         "machine": MACHINE.lock().unwrap().clone(),
     })
 }
@@ -60,29 +68,41 @@ fn start_up(app: AppHandle) {
     let inst = &host.installer;
     // Not a failure: this computer can't run swper yet. The page says so calmly, with no report button.
     if let Some(p) = host.server.lock().unwrap().hardware.problem.clone() { inst.set("unsupported", &p, 0.0, false); return; }
-    // First launch with a small model at hand: answer with it now, get the full one behind it.
+    // First launch with a small model at hand: answer with it now, get the full one behind it
+    // (where a big model fits: the 9B, then the big one, each switched to between turns).
     if inst.ready_model().is_none() {
-        if let Some(quick) = inst.prepare_quick() {
+        if let Some((first, next)) = inst.stand_in() {
+            let small = inst.quick.as_ref().is_some_and(|q| first.file_name().is_some_and(|n| n.to_string_lossy() == q.file));
             let port = {
                 let mut sv = host.server.lock().unwrap();
                 // Little context is enough, and less memory keeps the computer responsive meanwhile.
-                if let Err(e) = sv.start(quick, 32_768, false) { engine_failed(inst, &e); return; }
+                if let Err(e) = sv.start(first, if small { 32_768 } else { 0 }, false) { engine_failed(inst, &e); return; }
                 sv.port
             };
             *host.quick.lock().unwrap() = true;
             inst.set("ready", "", 1.0, false);
-            server::wait_port_healthy(port, std::time::Duration::from_secs(120));   // the first answer comes first
-            if let Some(full) = inst.prepare(true) {
-                inst.set_full(full);
-                inst.set("ready", "", 1.0, true);
+            if !server::wait_port_healthy(port, std::time::Duration::from_secs(120)) {   // the first answer comes first
+                // CUDA stopped while loading: the same stand-in model on the default build.
+                let mut sv = host.server.lock().unwrap();
+                if !sv.running() && sv.give_up_cuda() {
+                    let (model, ctx) = (sv.model.clone().unwrap_or_default(), sv.context);
+                    if let Err(e) = sv.start(model, ctx, true) { drop(sv); engine_failed(inst, &e); return; }
+                    let port = sv.port;
+                    drop(sv);
+                    server::wait_port_healthy(port, std::time::Duration::from_secs(120));
+                }
+            }
+            for e in next {
+                let Some(path) = inst.prepare_one(&e, true) else { return };
+                inst.offer(path);
                 if let Some(w) = app.get_webview_window("main") { let _ = w.eval("window.swperUpgradeReady && window.swperUpgradeReady()"); }
             }
             return;
         }
     }
     let Some(model) = inst.prepare(false) else { return };
-    inst.remove_quick();   // left over if swper quit before switching last time
-    index_and_start(&host, model);
+    inst.remove_quick(keeps_quick(&host));   // left over if swper quit before switching last time
+    index_and_start(&app, &host, model);
 }
 
 /// The model server couldn't start: plain words for the person, the error itself for a report.
@@ -98,8 +118,18 @@ static MACHINE: Mutex<Value> = Mutex::new(Value::Null);
 /// Starts the model server the way the machine indexer plans it: the context that worked last
 /// time (or the hardware's), the GPU fitted or not; a context too big to start is halved until it
 /// starts; the first time on this machine and model, a short timed prompt measures the speed.
-fn index_and_start(host: &Host, model: std::path::PathBuf) {
+/// A PC with a graphics card keeps the small model, to answer with while another program holds
+/// much of the card (see index_and_start). On a Mac, memory is shared and the case doesn't arise.
+fn keeps_quick(host: &Host) -> bool { !cfg!(target_os = "macos") && host.server.lock().unwrap().hardware.vram_gb >= 8 }
+
+fn index_and_start(app: &AppHandle, host: &Host, model: std::path::PathBuf) {
     let inst = &host.installer;
+    // Another swper on this computer already runs this model: use it instead of loading it twice.
+    if host.server.lock().unwrap().share(&model) {
+        inst.set("ready", "", 1.0, false);
+        *MACHINE.lock().unwrap() = indexer::Record::load().0;
+        return;
+    }
     let (memory, vram, hw_context) = { let sv = host.server.lock().unwrap(); (sv.hardware.memory_gb, sv.hardware.vram_gb, sv.hardware.context) };
     let machine = indexer::Machine::detect(memory, vram, server::vram_free_gb());
     let file = model.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -108,6 +138,30 @@ fn index_and_start(host: &Host, model: std::path::PathBuf) {
     let known = before.context_that_worked(&machine, &file);
     // What worked before wins only when it's smaller: it's what this machine taught swper.
     let mut plan = indexer::plan(&machine, &file, bytes, inst.best.as_deref(), known.map_or(hw_context, |k| k.min(hw_context)));
+    // Another program holds so much of the graphics card that the full model would run mostly on
+    // the processor (a few words a second). If the small model fits on the card whole, answer with
+    // it at full speed, and go back to the full one once the card has room.
+    if plan.busy {
+        if let Some(q) = inst.quick_installed() {
+            let qfile = q.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let qbytes = std::fs::metadata(&q).map(|m| m.len()).unwrap_or(0);
+            let qplan = indexer::plan(&machine, &qfile, qbytes, None, 32_768);
+            let started = !qplan.fit && { let mut sv = host.server.lock().unwrap(); sv.fit = false; sv.start(q, 32_768, false).is_ok() };
+            if started {
+                *host.quick.lock().unwrap() = true;
+                inst.offer(model.clone());
+                inst.set("ready", "", 1.0, false);
+                let in_use = machine.vram_free_gb.map_or(0.0, |f| vram as f64 - f);
+                let mut r = indexer::Record::new(&machine, &qfile, &qplan);
+                r.0["gpuBusy"] = true.into();
+                r.note(format!("Another program is using {in_use:.0} GB of the graphics memory, so swper answers with its smaller model ({}), fully on the graphics card. It goes back to {} once the memory is free.",
+                               indexer::short(&qfile), indexer::short(&file)));
+                *MACHINE.lock().unwrap() = r.0;   // not saved: machine.json describes the full model
+                watch_for_room(app.clone(), machine, file, bytes, plan.context, qbytes);
+                return;
+            }
+        }
+    }
     let mut record = indexer::Record::new(&machine, &file, &plan);
     let mut first = true;
     let port = loop {
@@ -122,6 +176,11 @@ fn index_and_start(host: &Host, model: std::path::PathBuf) {
             if !host.server.lock().unwrap().running() { stopped = true; break; }
         }
         if !stopped { break port; }
+        // The CUDA build stopped: the same plan on the default build before asking for less.
+        if host.server.lock().unwrap().give_up_cuda() {
+            record.note("The CUDA build stopped while loading here, so swper runs the model with the Vulkan build.".into());
+            continue;
+        }
         // It stopped while loading, usually for want of memory: try again with less context.
         let Some(smaller) = indexer::next_context(plan.context) else {
             inst.fail("swper's AI engine stopped while loading. This usually means the computer ran short of memory: close some apps, then open swper again.",
@@ -131,13 +190,18 @@ fn index_and_start(host: &Host, model: std::path::PathBuf) {
         plan.context = smaller;
         record.0["context"] = smaller.into();
     };
-    // Measure once per machine, model and context, and keep that. A speed measured cold (0.1.0)
+    let backend = host.server.lock().unwrap().backend.name();
+    record.0["backend"] = backend.into();
+    record.note(format!("llama.cpp's {backend} build runs the model."));
+    // Measure once per machine, model, context and llama.cpp build, and keep that. A speed measured cold (0.1.0)
     // or on a busy GPU isn't typical, so it's measured again. The reasons are always today's plan.
     let prev = before.0.get("measured")
         .filter(|m| m.get("warm").is_some() && m.get("busy").and_then(|b| b.as_bool()) != Some(true))
         .filter(|_| known == Some(plan.context))
+        .filter(|_| before.0.get("backend").and_then(|b| b.as_str()).unwrap_or("Vulkan") == backend || cfg!(target_os = "macos"))
         .and_then(|m| Some((m.get("promptPerSecond")?.as_f64()?, m.get("writePerSecond")?.as_f64()?)));
     match prev {
+        Some((read, write)) if plan.busy => record.set_measured_when_free(read, write),
         Some((read, write)) => record.set_measured(read, write, false),
         None => {
             let key = host.server.lock().unwrap().key.clone();
@@ -153,9 +217,9 @@ fn open_in_browser(url: &str) -> Result<(), String> {
     let ok = (url.starts_with("https://") || url.starts_with("http://")) && url.len() < 4000
         && !url.chars().any(|c| c.is_control() || c.is_whitespace() || c == '"');
     if !ok { return Err("swper only opens web addresses (http or https).".into()); }
-    let mut cmd = if cfg!(target_os = "macos") { let mut c = std::process::Command::new("/usr/bin/open"); c.arg(url); c }
-        else if cfg!(windows) { let mut c = std::process::Command::new("rundll32"); c.args(["url.dll,FileProtocolHandler", url]); c }
-        else { let mut c = std::process::Command::new("xdg-open"); c.arg(url); c };
+    let mut cmd = if cfg!(target_os = "macos") { let mut c = std::process::Command::new("/usr/bin/open"); c.arg(url); c }   // gui-launch
+        else if cfg!(windows) { let mut c = std::process::Command::new("rundll32"); c.args(["url.dll,FileProtocolHandler", url]); c }   // gui-launch
+        else { let mut c = std::process::Command::new("xdg-open"); c.arg(url); c };   // gui-launch
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     cmd.spawn().map(|_| ()).map_err(|e| format!("Could not open the browser: {e}"))
 }
@@ -181,7 +245,7 @@ fn start_improve(host: &Host, root: &std::path::Path, runs: u32) -> Result<Value
     let mut slot = host.improve.lock().unwrap();
     if slot.as_mut().map(|r| r.running()).unwrap_or(false) { return Err("swper is already improving itself.".into()); }
     if host.job.lock().unwrap().is_some() { return Err("An overnight job is running. Let it finish first.".into()); }
-    if *host.quick.lock().unwrap() { return Err("swper is still getting its full model. Improve it once that's done, so the scores are for the model you use.".into()); }
+    if *host.quick.lock().unwrap() { return Err("swper is answering with its smaller model right now. Improve it once it's back on the full model, so the scores are for the model you use.".into()); }
     let (url, key_file) = {
         let mut sv = host.server.lock().unwrap();
         if !sv.running() { return Err("The model isn't running. Quit and reopen swper, then try again.".into()); }
@@ -219,24 +283,78 @@ fn nightly_improve(app: AppHandle) {
     }
 }
 
+/// While the small model stands in for a busy graphics card: every 20 seconds, see whether the
+/// full model would fit on the card again (counting what the small one gives back when it stops),
+/// and if so ask the page to switch between turns.
+fn watch_for_room(app: AppHandle, machine: indexer::Machine, file: String, bytes: u64, context: u32, quick_bytes: u64) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(20));
+        if !*app.state::<Host>().quick.lock().unwrap() { return; }
+        let Some(free) = server::vram_free_gb() else { continue };
+        let freed = quick_bytes as f64 / 1e9 + 0.75;   // the small model and its 32K of context
+        let m = indexer::Machine { vram_free_gb: Some(free + freed), ..machine.clone() };
+        if !indexer::plan(&m, &file, bytes, None, context).fit {
+            if let Some(w) = app.get_webview_window("main") { let _ = w.eval("window.swperUpgradeReady && window.swperUpgradeReady()"); }
+        }
+    });
+}
+
+/// What the Environment panel shows once the full model runs: today's plan, and the speed
+/// measured before for this machine and model.
+fn describe_full(host: &Host, model: &std::path::Path, context: u32) -> Value {
+    let (memory, vram) = { let sv = host.server.lock().unwrap(); (sv.hardware.memory_gb, sv.hardware.vram_gb) };
+    let machine = indexer::Machine::detect(memory, vram, server::vram_free_gb());
+    let file = model.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let bytes = std::fs::metadata(model).map(|m| m.len()).unwrap_or(0);
+    let plan = indexer::plan(&machine, &file, bytes, host.installer.best.as_deref(), context);
+    let mut r = indexer::Record::new(&machine, &file, &plan);
+    let before = indexer::Record::load();
+    if before.0.get("model").and_then(|v| v.as_str()) == Some(file.as_str()) {
+        if let Some(m) = before.0.get("measured").filter(|m| !m.is_null()) {
+            if let (Some(a), Some(b)) = (m.get("promptPerSecond").and_then(|v| v.as_f64()), m.get("writePerSecond").and_then(|v| v.as_f64())) {
+                r.set_measured(a, b, false);
+            }
+        }
+    }
+    r.0
+}
+
 /// From the small model to the full one, between turns. With memory to spare the full model
 /// loads while the small one still answers; on 16 GB computers the small one stops first.
 fn switch_to_full(app: &AppHandle) -> Result<Value, String> {
     let host = app.state::<Host>();
-    let Some(full) = host.installer.full().filter(|_| *host.quick.lock().unwrap()) else { return Ok(config_json(&host)) };
-    let overlap = host.server.lock().unwrap().hardware.memory_gb >= 24;
+    if !*host.quick.lock().unwrap() { return Ok(config_json(&host)); }
+    let Some(full) = host.installer.take_offer() else { return Ok(config_json(&host)) };
+    // Both load at once only when there's room for both: in the GPU's memory on a PC with one.
+    let overlap = {
+        let sv = host.server.lock().unwrap();
+        let gb = |p: Option<&std::path::Path>| p.and_then(|p| std::fs::metadata(p).ok()).map_or(0.0, |m| m.len() as f64 / 1e9);
+        let room = if cfg!(target_os = "macos") || sv.hardware.vram_gb < 8 { sv.hardware.memory_gb as f64 * 0.7 } else { sv.hardware.vram_gb as f64 };
+        gb(sv.model.as_deref()) + gb(Some(&full)) + 4.0 <= room
+    };
     if !overlap { host.server.lock().unwrap().stop(); }
     let mut next = server::ModelServer::new();
-    next.start(full, 0, false)?;
-    if !next.wait_healthy(std::time::Duration::from_secs(180)) {
+    // Another swper on this computer already runs this model: use it instead of loading it twice.
+    let shared = next.share(&full);
+    if !shared { next.start(full.clone(), 0, false)?; }
+    let mut healthy = next.wait_healthy(std::time::Duration::from_secs(180));
+    if !healthy && !shared && !next.running() && next.give_up_cuda() {
+        next.stop();
+        next.start(full.clone(), 0, false)?;
+        healthy = next.wait_healthy(std::time::Duration::from_secs(180));
+    }
+    if !healthy {
         let log = next.log.display().to_string();
         next.stop();
         return Err(format!("The full model did not start. Details are in {log}"));
     }
+    let last = host.installer.is_final(&full);
     let mut old = std::mem::replace(&mut *host.server.lock().unwrap(), next);
-    *host.quick.lock().unwrap() = false;
+    *host.quick.lock().unwrap() = !last;   // the 9B, with the big model still on its way
     if overlap { old.stop(); }
-    host.installer.remove_quick();
+    if last { host.installer.remove_quick(keeps_quick(&host)); }
+    let context = host.server.lock().unwrap().context;
+    *MACHINE.lock().unwrap() = describe_full(&host, &full, context);
     Ok(config_json(&host))
 }
 
@@ -249,6 +367,19 @@ fn project(p: &PathBuf) -> Value {
 
 #[tauri::command]
 async fn swper(app: AppHandle, host: State<'_, Host>, op: String, args: Option<Value>) -> Result<Value, String> {
+    // Every look at the person's own files, mail and calendar goes in the local access log (access.rs).
+    const PERSONAL_OPS: [&str; 7] = ["findMyFiles", "readFoundFile", "foundFile", "searchMail", "readMail", "foundMail", "calendar"];
+    if !PERSONAL_OPS.contains(&op.as_str()) || (op == "foundFile" && args.as_ref().and_then(|a| a.get("action")).and_then(|v| v.as_str()) == Some("thumb")) {
+        return swper_op(app, host, op, args).await;
+    }
+    let a = args.clone().unwrap_or(Value::Null);
+    let r = swper_op(app, host, op.clone(), args).await;
+    let line = access::describe(&op, &a, &r);
+    access::record(&line, r.is_ok());
+    r
+}
+
+async fn swper_op(app: AppHandle, host: State<'_, Host>, op: String, args: Option<Value>) -> Result<Value, String> {
     let a = args.unwrap_or(Value::Null);
     match op.as_str() {
         // ---- start-up and the model ----
@@ -265,7 +396,7 @@ async fn swper(app: AppHandle, host: State<'_, Host>, op: String, args: Option<V
             tauri::async_runtime::spawn_blocking(move || switch_to_full(&app2)).await.map_err(|e| e.to_string())?
         }
         "devBusy" => {
-            if devweb::dir().is_some() { devweb::set_busy(&app, &DEV, a.get("busy").and_then(|v| v.as_bool()).unwrap_or(false)); }
+            if custom::page_dir().is_some() { devweb::set_busy(&app, &DEV, a.get("busy").and_then(|v| v.as_bool()).unwrap_or(false)); }
             Ok(json!(true))
         }
 
@@ -285,6 +416,9 @@ async fn swper(app: AppHandle, host: State<'_, Host>, op: String, args: Option<V
                 None => Ok(Value::Null),
             }
         }
+        // The page started (custom.rs keeps this copy as the one that works); anything undone meanwhile.
+        "pageReady" => { custom::page_ready(); Ok(json!({"undone": custom::take_undone()})) }
+        "customize" => customize(&app, a.get("on").and_then(|v| v.as_bool()).unwrap_or(false)),
         "closeFolder" => { *host.root.lock().unwrap() = None; chats::forget_last_project(); Ok(json!(true)) }
 
         // The branch and the uncommitted changes of the open project, for the status row and panel.
@@ -449,6 +583,12 @@ async fn swper(app: AppHandle, host: State<'_, Host>, op: String, args: Option<V
             tauri::async_runtime::spawn_blocking(move || PERSONAL.found_file(s(&a2, "path").unwrap_or(""), s(&a2, "action").unwrap_or("")))
                 .await.map_err(|e| e.to_string())?
         }
+        "showAccessLog" => access::reveal(),
+        "foundMail" => {
+            let a2 = a.clone();
+            tauri::async_runtime::spawn_blocking(move || PERSONAL.found_mail(s(&a2, "id").unwrap_or(""), s(&a2, "action").unwrap_or("")))
+                .await.map_err(|e| e.to_string())?
+        }
         "findMyFiles" | "readFoundFile" | "searchMail" | "readMail" => {
             let (op2, a2) = (op.clone(), a.clone());
             tauri::async_runtime::spawn_blocking(move || {
@@ -506,6 +646,27 @@ pub static PERSONAL: std::sync::LazyLock<personal::Personal> = std::sync::LazyLo
 static UPDATER: std::sync::OnceLock<updater::Updater> = std::sync::OnceLock::new();
 static DEV: std::sync::LazyLock<Mutex<devweb::DevState>> = std::sync::LazyLock::new(Default::default);
 
+/// The person's own copy reloads when it changes, like development (once per launch).
+fn watch_custom(app: &AppHandle) {
+    static WATCHING: std::sync::Once = std::sync::Once::new();
+    let app = app.clone();
+    WATCHING.call_once(move || { custom::reloading(); custom::watchdog(app.clone()); devweb::watch(app, custom::web_dir(), &DEV); });
+}
+
+/// Customize swper on or off. On opens the copy as the project. The page reloads after either.
+pub fn customize(app: &AppHandle, on: bool) -> Result<Value, String> {
+    let b = custom::built_in().ok_or("swper's own files aren't available.")?;
+    custom::set(on, b, &app.package_info().version.to_string())?;
+    // The menu's check mark follows, whichever way it was turned.
+    if let Some(tauri::menu::MenuItemKind::Check(c)) = app.menu().and_then(|m| m.get("devMode")) { let _ = c.set_checked(custom::on()); }
+    if !on { return Ok(json!({"custom": false})); }
+    watch_custom(app);
+    let p = custom::dir().canonicalize().map_err(|e| e.to_string())?;
+    chats::remember_project(&p);
+    *app.state::<Host>().root.lock().unwrap() = Some(p.clone());
+    Ok(json!({"custom": true, "project": project(&p)}))
+}
+
 /// Mac and Linux: a stop signal (kill, Ctrl-C, a closed terminal) quits swper the normal way,
 /// so the model server stops with it instead of keeping its memory. The handler only writes a
 /// byte to a pipe (all a signal handler may safely do); a thread reads it and quits. Handlers,
@@ -545,11 +706,12 @@ fn main() {
     #[cfg(unix)]
     quit_on_stop_signals();
     let mut context = tauri::generate_context!();
-    // Dev mode: the page comes from SWPER_WEB on disk and reloads when it changes.
-    if let Some(dir) = devweb::dir() {
-        let built_in = context.set_assets(Box::new(devweb::NoAssets));
-        context.set_assets(Box::new(devweb::DiskAssets { dir, built_in }));
-    }
+    // The page comes from disk when there is a folder for it: SWPER_WEB (development) or the
+    // person's own copy (Customize swper, custom.rs); otherwise from the app. Decided per request.
+    custom::load();
+    let built_in = context.set_assets(Box::new(devweb::NoAssets));
+    custom::keep_built_in(built_in);
+    context.set_assets(Box::new(custom::PageAssets));
     let host = Host { server: Mutex::new(server::ModelServer::new()), root: Mutex::new(None),
                       installer: installer::Installer::new(), quick: Mutex::new(false), job: Mutex::new(None), improve: Mutex::new(None) };
     let app = tauri::Builder::default()
@@ -575,7 +737,7 @@ fn main() {
                     let _ = w.set_title(&format!("swper (dev: {name})"));
                 }
                 devweb::watch(app.handle().clone(), dir, &DEV);
-            }
+            } else if custom::on() { watch_custom(app.handle()); }
             Ok(())
         })
         .build(context)

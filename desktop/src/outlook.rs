@@ -10,6 +10,7 @@ fn run(script: &str, vars: &[(&str, String)]) -> Result<Value, String> {
     use std::process::{Command, Stdio};
     let full = format!("$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; {script}");
     let mut c = Command::new("powershell");
+    crate::proc::no_window(&mut c);
     c.args(["-NoProfile", "-NonInteractive", "-Command", &full]).stdin(Stdio::null());
     for (k, v) in vars { c.env(k, v); }
     let out = c.output().map_err(|e| format!("Couldn't start PowerShell: {e}"))?;
@@ -80,4 +81,10 @@ pub fn read_mail(entry_id: &str) -> Result<Value, String> {
         ConvertTo-Json -Depth 3 -InputObject ([pscustomobject]@{{ subject = [string]$m.Subject; from = [string]$m.SenderName; to = [string]$m.To;
           date = $m.ReceivedTime.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); body = $b.Substring(0, [Math]::Min(30000, $b.Length)) }})");
     run(&script, &[("SWPER_ID", entry_id.to_string()), ("SWPER_ONE", "1".into())]).map_err(|_| "That message is no longer in Outlook.".to_string())
+}
+
+/// Shows one message in Outlook's own window (for the mail card). Nothing is changed.
+pub fn show_mail(entry_id: &str) -> Result<Value, String> {
+    let script = format!("{OPEN} $ns.GetItemFromID($env:SWPER_ID).Display(); '[]'");
+    run(&script, &[("SWPER_ID", entry_id.to_string())]).map(|_| Value::Bool(true)).map_err(|_| "That message is no longer in Outlook.".to_string())
 }

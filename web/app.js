@@ -33,6 +33,25 @@
     seen: k => { try { return localStorage.getItem('swper.once.' + k) === '1'; } catch (_) { return false; } },
     mark: k => { try { localStorage.setItem('swper.once.' + k, '1'); } catch (_) {} },
   };
+  // The grandma test, measured on this computer and never sent: seconds from swper's first opening
+  // to its first answer about the person's own files, mail or calendar (setup and download
+  // included), and how long that one question took. Shown in Report a Problem, so people in a
+  // user test can share the number by choice.
+  const grandma = {
+    get: k => { try { return localStorage.getItem('swper.grandma.' + k); } catch (_) { return null; } },
+    set: (k, v) => { try { localStorage.setItem('swper.grandma.' + k, String(v)); } catch (_) {} },
+    opened() { if (!this.get('openedAt')) this.set('openedAt', Date.now()); },
+    answered(askedAt) {
+      if (this.get('firstAnswerSeconds') || !this.get('openedAt')) return;
+      const now = Date.now();
+      this.set('firstAnswerSeconds', Math.round((now - +this.get('openedAt')) / 1000));
+      this.set('questionSeconds', Math.round((now - askedAt) / 1000));
+    },
+    line() {
+      const a = this.get('firstAnswerSeconds');
+      return a ? `**Grandma test:** first answer about their own things ${a} s after first opening swper (that question took ${this.get('questionSeconds')} s)` : '**Grandma test:** no answer about their own things yet';
+    },
+  };
   // The first two chats get the first-run guidance (agent.js FIRST_RUN); after that it costs
   // reliability on a small model for nothing.
   function firstRunChat() {
@@ -116,7 +135,7 @@
     const root = el('div', 'msg assistant');
     $('log').appendChild(root);
     cur = { root, group: null, live: null, text: '', thinking: null, counts: { read: 0, change: 0, run: 0 }, edits: [], lastRun: null,
-      found: new Map(), personal: new Set() };
+      found: new Map(), mail: new Map(), read: new Map(), personal: new Set(), askedAt: Date.now() };
     return cur;
   }
   // The live line at the end of the chat while swper works: what it is doing, and for how long.
@@ -271,6 +290,8 @@
         item.done = true; item.ok = e.ok;
         if ((e.name === 'edit_file' || e.name === 'write_file') && e.ok) addOutput(e.args.path);
         if (e.files) for (const f of e.files) cur.found.set(f.path, f);
+        if (e.mail) cur.mail.set(e.mail.id, e.mail);
+        if (e.read) cur.read.set(e.read.path, e.read.text);
         if (['find_my_files', 'calendar_events', 'search_mail'].includes(e.name)) cur.personal.add(e.name);
         showWorking('Thinking');
         const d = [...cur.root.querySelectorAll('details.tool')].find(x => x.dataset.id === e.id) || g.steps.appendChild(el('details', 'tool', `<summary><span>${esc(e.name)}</span><span class="st"></span></summary>`));
@@ -356,6 +377,8 @@
       cur.root.appendChild(bar);
     }
     const named = foundCards();
+    mailCards();
+    if (cur.personal.size) grandma.answered(cur.askedAt);
     privacyLine();
     if (named) nextStep();
     if (state.offerGmailAfter) {
@@ -383,7 +406,15 @@
     const said = [...cur.root.querySelectorAll('.body')].map(b => b.textContent).join(' ').toLowerCase();
     const name = p => base(p).toLowerCase();
     const stem = p => name(p).replace(/\.[a-z0-9]{1,5}$/, '');
-    const named = [...cur.found.values()].filter(f => said.includes(name(f.path)) || (stem(f.path).length > 3 && said.includes(stem(f.path)))).slice(0, 3);
+    // A file counts as named when the answer says its name, or quotes an amount from a line of it
+    // (a statement line): then the card shows that line, as proof.
+    const quoted = new Map();
+    const amounts = (said.match(/\d[\d,]*\.\d\d/g) || []).map(a => a.replace(/,/g, ''));
+    for (const [p, text] of cur.read) {
+      const lines = String(text).split('\n').filter(l => amounts.some(a => l.replace(/,/g, '').includes(a)));
+      if (lines.length && lines.length <= 3) quoted.set(p, lines.map(l => l.trim().replace(/\s{2,}/g, '   ')).join('\n'));
+    }
+    const named = [...cur.found.values()].filter(f => quoted.has(f.path) || said.includes(name(f.path)) || (stem(f.path).length > 3 && said.includes(stem(f.path)))).slice(0, 3);
     if (!named.length) return false;
     // The card shows where it is: in the answer, a path becomes just the file's name.
     const folderOf = p => String(p).replace(/\/[^/]*$/, '');
@@ -396,9 +427,51 @@
       if (d) c.replaceWith(document.createTextNode(plainFolder(folderOf(d.path))));
     }
     const box = el('div', 'found');
-    for (const f of named) box.appendChild(fileCard(f));
+    for (const f of named) box.appendChild(fileCard(f, quoted.get(f.path)));
     cur.root.appendChild(box);
     return true;
+  }
+  // The emails the answer relied on, as cards: who sent it, when, the lines that matter, and one
+  // click to the message in the person's own mail app. Shown, not just described.
+  function mailCards() {
+    if (!cur.mail.size) return;
+    const said = [...cur.root.querySelectorAll('.body')].map(b => b.textContent).join(' ').toLowerCase();
+    const used = [...cur.mail.values()].filter(m => mailNamed(m, said)).slice(-2);
+    if (!used.length) return;
+    const box = el('div', 'found');
+    for (const m of used) box.appendChild(mailCard(m, said));
+    cur.root.appendChild(box);
+  }
+  function mailCard(m, said) {
+    const card = el('div', 'fcard mcard');
+    const when = (d => isNaN(d) ? '' : d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }))(new Date(m.date));
+    const lines = mailLines(m.body, said);
+    const meta = el('div', 'fmeta', `<div class="fname">${esc(m.subject || '(no subject)')}</div>
+      <div class="fwhere">from ${esc(senderName(m.from))}${when ? ' · ' + esc(when) : ''}</div>`);
+    const row = el('div', 'actions');
+    const app = /^g:/.test(m.id) ? 'Gmail' : /^o:/.test(m.id) ? 'Outlook' : 'Mail';
+    const open = el('button', 'btn', `Open in ${app}`);
+    open.onclick = async () => { try { await call('foundMail', { id: m.id, action: 'open' }); } catch (err) { meta.querySelector('.fwhere').textContent = err.message; } };
+    row.append(open); card.append(meta, row);
+    if (lines) card.appendChild(el('blockquote', 'mquote', esc(lines)));
+    return card;
+  }
+  const senderName = f => String(f).replace(/\s*<[^>]*>\s*$/, '').replace(/^"|"$/g, '').trim() || String(f).replace(/[<>]/g, '');
+  // Does the answer lean on this email? Its sender, its subject, or an amount or date only it has.
+  function mailNamed(m, said) {
+    const name = senderName(m.from).toLowerCase(), domain = (String(m.from).match(/@([a-z0-9-]+)\./i) || [])[1];
+    if (name.length > 3 && said.includes(name)) return true;
+    if (domain && domain.length > 3 && said.includes(domain.toLowerCase())) return true;
+    if (m.subject && m.subject.length > 8 && said.includes(m.subject.toLowerCase())) return true;
+    return (said.match(/\$?\d[\d,]*\.\d\d/g) || []).some(a => String(m.body).includes(a.replace(/^\$/, '')));
+  }
+  // Up to two lines of the email that hold what the answer says (an amount it quotes), else its first line.
+  function mailLines(body, said) {
+    const ls = String(body).split(/\n|(?<=[.!?])\s+(?=[A-Z])/).map(l => l.trim()).filter(l => l.length > 2);
+    const nums = said.match(/\d[\d,]*\.\d\d/g) || [];
+    const hit = ls.filter(l => nums.some(n => l.includes(n))).slice(0, 2);
+    const pick = (hit.length ? hit : ls.slice(0, 1)).join(' … ');
+    return pick.length > 280 ? pick.slice(0, 277) + '…' : pick;
   }
   // After the first find: one next step that builds on it.
   function nextStep() {
@@ -410,8 +483,8 @@
       next.appendChild(b); cur.root.appendChild(next);
     }
   }
-  function fileCard(f) {
-    const card = el('div', 'fcard');
+  function fileCard(f, line) {
+    const card = el('div', 'fcard' + (line ? ' mcard' : ''));
     const img = el('img', 'thumb icon'); img.alt = '';
     const where = String(f.path).replace(/^~\//, '').split('/').slice(0, -1).join(' › ') || 'your home folder';
     const when = (d => isNaN(d) ? '' : d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }))(new Date(String(f.modified) + 'T12:00:00'));
@@ -422,18 +495,20 @@
     const act = action => async () => { try { await call('foundFile', { path: f.path, action }); } catch (err) { meta.querySelector('.fwhere').textContent = err.message; } };
     open.onclick = act('open'); show.onclick = act('reveal');
     row.append(open, show); card.append(img, meta, row);
+    if (line) card.appendChild(el('blockquote', 'mquote mono', esc(line)));
     call('foundFile', { path: f.path, action: 'thumb' }).then(src => { if (src) { img.src = src; if (!/^data:image\/png/.test(src) || /\.(jpe?g|png|heic|gif|webp|tiff?)$/i.test(f.path)) img.classList.remove('icon'); } else img.remove(); }).catch(() => img.remove());
     return card;
   }
   // Right after swper first looks through their things: where that happened, once, and true.
-  // Files, calendar and Apple Mail are read on this computer; Gmail comes from Google's servers.
+  // Files, calendar and Apple Mail are read on this computer; Gmail comes from Google's servers,
+  // and the search words go to Google to find it, so that is said plainly.
   function privacyLine() {
     const p = cur.personal;
     if (!p.size) return;
     const gmail = p.has('search_mail') && state.gmail.connected;
     if (gmail && !once.seen('privacy.gmail')) {
       once.mark('privacy.gmail');
-      cur.root.appendChild(el('div', 'notice', 'Your email was read on this computer, not by someone else’s AI.'));
+      cur.root.appendChild(el('div', 'notice', 'swper sent Google only the search words, to find these emails in your Gmail. Your question and this answer stayed on this computer.'));
     } else if (!gmail && !once.seen('privacy.local')) {
       once.mark('privacy.local');
       cur.root.appendChild(el('div', 'notice', 'That search ran on this computer. Nothing was sent anywhere.'));
@@ -442,19 +517,21 @@
 
   // Asks the user before a command runs. After swper has read the person's own files or mail
   // (o.untrusted), it always asks, for edits too, even with "Run commands without asking".
+  // Changes to swper itself (Developer Mode, o.self) always ask too, and say what they change.
   function approve(cmd, o = {}) {
-    if (state.autoRun && !o.untrusted) return Promise.resolve(true);
+    if (state.autoRun && !o.untrusted && !o.self) return Promise.resolve(true);
     return new Promise(resolve => {
       const where = state.project ? ` in <strong>${esc(state.project.name)}</strong>` : '';
-      const why = o.untrusted ? '<div class="hint">It read your files or mail in this chat, so it asks first.</div>' : '';
-      const verb = o.kind && o.kind !== 'run_command' ? 'do this' : 'run this';
+      const why = o.untrusted ? '<div class="hint">It read your files or mail in this chat, so it asks first.</div>'
+        : o.self ? '<div class="hint">This changes swper itself (Developer Mode). swper reloads with it once it\'s done.</div>' : '';
+      const verb = o.self ? 'change itself' : o.kind && o.kind !== 'run_command' ? 'do this' : 'run this';
       const box = el('div', 'approve', `<div>swper wants to ${verb}${where}:</div><pre>${esc(cmd)}</pre>${why}`);
       const row = el('div', 'actions');
       const done = (v, always) => { if (always) { state.autoRun = true; $('autoRun').checked = true; } box.querySelectorAll('button').forEach(b => b.disabled = true); box.classList.add('hidden'); resolve(v); };
       const yes = el('button', 'btn primary', 'Run it'); yes.onclick = () => done(true);
       const all = el('button', 'btn', 'Always run in this project'); all.onclick = () => done(true, true);
       const no = el('button', 'btn', "Don't run"); no.onclick = () => done(false);
-      if (o.untrusted) { yes.textContent = 'Allow once'; no.textContent = "Don't allow"; row.append(yes, no); }
+      if (o.untrusted || o.self) { yes.textContent = o.self ? 'Allow' : 'Allow once'; no.textContent = "Don't allow"; row.append(yes, no); }
       else row.append(yes, all, no);
       box.appendChild(row);
       cur.root.appendChild(box); scrollDown(); yes.focus();
@@ -623,7 +700,7 @@
     $('input').placeholder = b ? 'Send a message: swper reads it at its next step…' : (state.project ? 'Ask about the code, paste an error, or describe a change…' : PLACEHOLDER);
     saveChat().then(() => renderRecents());   // working / not working, right away; Recents shows the chat
     // Live editing: the app holds reloads and restarts while swper is working (see swperBeforeReload).
-    if (state.cfg && state.cfg.dev) call('devBusy', { busy: b || !!state.night }).catch(() => {});
+    if (state.cfg && (state.cfg.dev || state.cfg.custom)) call('devBusy', { busy: b || !!state.night }).catch(() => {});
   }
 
   function clearAttachment() { state.attachment = null; $('attachment').classList.add('hidden'); $('attachment').innerHTML = ''; }
@@ -661,6 +738,7 @@
 
   // ---------- startup ----------
   async function boot() {
+    grandma.opened();
     document.body.classList.add('loading');
     if (!bridge) { $('bootMsg').textContent = 'This page is part of the swper app. Open swper to use it.'; return; }
     // First launch: the shell copies or downloads what swper needs. The person reads one plain
@@ -693,9 +771,15 @@
     $('bootHint').classList.add('hidden');
     $('bootMsg').textContent = 'Almost ready…';
     state.cfg = await call('config');
+    // In Developer Mode the app keeps this copy as the one that works, and undoes a change after
+    // which the page doesn't get this far (custom.rs). An older app answers "unknown op".
+    if (state.cfg.custom && typeof SwperAgent === 'object' && typeof SwperAgent.Agent === 'function') {
+      call('pageReady').then(r => { if (r && r.undone) { state.devUndone = r.undone; showDevMode(); $('log').appendChild(el('div', 'notice', esc(r.undone))); } }).catch(() => {});
+    }
     showModel();
     // The Tauri app on a Mac draws its own title bar (the window buttons sit over the sidebar).
     if (state.cfg.host === 'tauri' && state.cfg.os === 'macos') document.body.classList.add('overlay-titlebar');
+    showDevMode();
     const base = `http://127.0.0.1:${state.cfg.port}`;
     const t0 = Date.now();
     for (;;) {
@@ -734,7 +818,7 @@
       }
     };
     await refreshConnections();
-    agent = new SwperAgent.Agent({ baseUrl: base, apiKey: state.cfg.key, tools, personal, approve, ask, onEvent, contextTokens: state.cfg.context, recover: state.recover, memoryStore: notesStore });
+    agent = new SwperAgent.Agent({ baseUrl: base, apiKey: state.cfg.key, tools, personal, approve, ask, onEvent, contextTokens: state.cfg.context, recover: state.recover, memoryStore: notesStore, dev: selfChange() });
     $('boot').classList.add('hidden');
     document.body.classList.remove('loading');
     if (!(await restoreChat())) newChat();   // picks chat or project mode from whatever is open
@@ -781,7 +865,8 @@
   }
 
   // ---------- fast start ----------
-  // On the first launch a small model answers while the full one copies in the background.
+  // On the first launch a small model answers while the full one copies in the background (on a
+  // big computer: the 4B, then the 9B, then the big model, one switch at a time).
   // The status line shows the copy quietly; the switch happens between turns, never mid-answer.
   const STATUS = 'Runs on this computer · works offline';
   async function watchUpgrade() {
@@ -807,6 +892,7 @@
         agent.apiKey = cfg.key;
         agent.contextTokens = cfg.context;
         $('status').textContent = STATUS;
+        if (cfg.quick) watchUpgrade();   // a big computer: the 9B now, the big model still on its way
       } catch (err) {
         $('status').textContent = STATUS;   // keep answering with the small model
         console.error(err);
@@ -893,7 +979,7 @@
         : 'This looks like a question about your email. swper can look in your Gmail if you connect it.';
       box.innerHTML = `<h3>Connect Gmail?</h3><p>${esc(lead)}</p>
         <div class="hint">You sign in to Google in your browser. swper gets read-only access: it can search and read mail, never send, delete or change it.
-        Your mail is read over the internet from Google; what you ask and the answers stay on this computer.</div>
+        To search, swper sends Google the search words it picks from your question, and the emails come back from Google. Your question, and swper's answer, stay on this computer.</div>
         <div class="hint">Gmail is a preview: until Google finishes reviewing swper, only a limited number of people can connect it.
         If Google says the app isn't verified or can't take more users, use Apple Mail for now.</div>`;
       const status = el('div', 'hint');
@@ -990,7 +1076,7 @@
         if (c.canReport) {
           const title = `[${state.chatId}] ${note.split('\n')[0].slice(0, 80) || 'Problem in a chat'}`;
           const body = [`**Chat ID:** \`${state.chatId}\``, `**swper:** ${c.version || '?'} · ${c.model || '?'} · ${state.project ? 'project' : 'chat'} mode · Gmail ${state.gmail.connected ? 'connected' : 'not connected'}`,
-            `**Computer:** ${c.os || '?'} · ${c.memoryGB || '?'} GB`, '', '### What went wrong', '', note || '(not described)', '',
+            `**Computer:** ${c.os || '?'} · ${c.memoryGB || '?'} GB`, grandma.line(), '', '### What went wrong', '', note || '(not described)', '',
             '### Chat', '', `Saved on the reporter's computer as \`${name}\`. Drag it here to attach it (check it first: it can contain personal email or files).`].join('\n');
           await call('openIssue', { title, body });
           msg += ' The issue is open in your browser: drag the file in, then submit.';
@@ -1009,6 +1095,7 @@
     else if (what === 'connections') { document.body.classList.remove('panel-off'); $('gmailBtn').focus(); }
     else if (what === 'open') $('openProject').click();
     else if (what === 'panel') $('panelToggle').click();
+    else if (what === 'devMode') setDevMode(!(state.cfg && state.cfg.custom));
   };
   // The same shortcuts where there is no menu bar (Windows, Linux): Ctrl+N, Ctrl+O, Ctrl+Shift+E, Ctrl+.
   document.addEventListener('keydown', e => {
@@ -1091,6 +1178,7 @@
   }
   // The branch and the uncommitted changes in the project (git), for the status row and the panel.
   async function refreshProjectInfo() {
+    showDevMode();
     if (!state.project) return;
     refreshImprove();
     let info = null;
@@ -1408,14 +1496,64 @@
   // ---------- improving swper itself (tests/improve.cjs, EVAL.md) ----------
   // Only when the open project is a swper checkout. The loop runs in the background on this
   // app's model server; chatting still works but waits its turn for the model.
+  // Dev edition: swper may change itself (Improve swper, its harness in the prompt). A release copy
+  // changes only through tested updates. The host says which it is: built as dev, or running from SWPER_WEB.
+  function devEdition() { return !!(state.cfg && (state.cfg.edition === 'dev' || state.cfg.dev)); }
+  // Developer Mode (the person's own copy of swper, custom.rs) or a dev edition: swper may change itself.
+  function selfChange() { return devEdition() || !!(state.cfg && state.cfg.custom); }
+  // Developer Mode: the person's own copy of swper (custom.rs), which swper changes when they ask.
+  // On opens the copy as the project; off goes back to the release. Either way the page reloads to
+  // run the other copy, and the chat comes back (saveChat).
+  function showDevMode() {
+    const c = state.cfg || {};
+    // Like a Mac's Develop menu: the switch is in the swper menu (on Windows and Linux, which have
+    // no menu bar, at the bottom of the ⋯ menu), and the panel shows it only once it's on.
+    // The Tauri app has it; not while the page comes from SWPER_WEB (that's already development).
+    const has = c.host === 'tauri' && !c.dev;
+    $('devBox').classList.toggle('hidden', !has || !c.custom);
+    $('devModeItem').classList.toggle('hidden', !has || c.os === 'macos');
+    $('accessLogItem').classList.toggle('hidden', c.host !== 'tauri' || c.os === 'macos');   // the Mac has Help → Show Access Log
+    $('devModeItem').textContent = c.custom ? 'Turn off Developer Mode' : 'Developer Mode…';
+    $('devMode').checked = !!c.custom;
+    const old = c.custom && c.customBase && c.version && c.customBase !== c.version;
+    const note = !c.custom ? '' : state.devUndone ? state.devUndone : old ? `Your copy is from swper ${c.customBase}; swper ${c.version} is installed. Turn this off to use it.`
+      : 'swper runs your own copy. Ask it to change how it works.';
+    $('devNote').textContent = note; $('devNote').classList.toggle('hidden', !note);
+    $('devOpen').classList.toggle('hidden', !c.custom || !!(state.project && state.project.path === c.customDir));
+  }
+  async function setDevMode(on) {
+    if (state.busy) { $('devMode').checked = !!state.cfg.custom; return; }
+    let r;
+    try { r = await call('customize', { on }); }
+    catch (err) { $('devMode').checked = !!state.cfg.custom; $('log').appendChild(el('div', 'notice', 'Developer mode: ' + esc(err.message))); scrollDown(); return; }
+    if (on) { showProject(r.project); state.autoRun = false; $('autoRun').checked = false; newChat(); }
+    else if (state.project && state.project.path === state.cfg.customDir) { await closeProjectQuietly(); newChat(); }
+    await saveChat();
+    if (window.swperBeforeReload) window.swperBeforeReload();
+    location.reload();
+  }
+  $('devMode').onchange = () => setDevMode($('devMode').checked);
+  $('accessLogItem').onclick = () => call('showAccessLog').catch(err => alert(err.message));
+  $('devModeItem').onclick = async () => {
+    $('chatMenu').classList.add('hidden');
+    const on = !(state.cfg && state.cfg.custom);
+    if (on && !(await askYesNo('Developer Mode gives you your own copy of swper, which it changes when you ask: its instructions, its tools, its window. You can turn it off any time to go back to the standard swper.', 'Turn On'))) return;
+    setDevMode(on);
+  };
+  $('devOpen').onclick = async () => {
+    if (state.busy) return;
+    const r = await call('customize', { on: true }).catch(() => null);
+    if (r && r.project) { showProject(r.project); state.autoRun = false; $('autoRun').checked = false; newChat(); showDevMode(); }
+  };
+
   let improveTimer = null, improveShown = '';
   const IMPROVE_PHASE = { done: 'Finished', failed: 'Stopped with an error', stopped: 'Stopped partway' };
   async function refreshImprove() {
     let st = null;
     try { st = await call('improveStatus'); } catch (_) {}   // an older app answers "unknown op"
     const box = $('improveBox');
-    box.classList.toggle('hidden', !(st && st.available && state.project));
-    if (!st || !st.available) return;
+    box.classList.toggle('hidden', !(st && st.available && state.project && devEdition()));
+    if (!st || !st.available || !devEdition()) return;
     $('improveBtn').textContent = st.running ? 'Stop' : 'Run now';
     $('improveNightly').checked = !!st.nightly;
     const note = !st.running && st.nightly ? (st.nightlyNote || 'Next run tonight between 1 and 5 am') : '';
@@ -1520,7 +1658,7 @@
     let steps = 0, phase = 'working';
     const show = () => { status.textContent = `${{ working: 'Working', checking: 'Checking its work', reporting: 'Writing the morning report', done: 'Done' }[phase] || phase} · ${steps} steps · started ${new Date(Date.now()).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`; };
     const started = Date.now();
-    const jobAgent = new SwperAgent.Agent({ baseUrl: state.base, apiKey: state.cfg.key, tools: jt, contextTokens: state.cfg.context, recover: state.recover,
+    const jobAgent = new SwperAgent.Agent({ baseUrl: state.base, apiKey: state.cfg.key, tools: jt, contextTokens: state.cfg.context, recover: state.recover, dev: selfChange(),
       onEvent: e => { if (e.type === 'turn_start') { steps++; show(); } } });
     let r;
     try {

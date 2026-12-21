@@ -172,7 +172,31 @@ const results = e => e.filter(x => x.type === 'tool').map(x => x.result);
       assert.ok(!wantsProject(t), 'no project cue: ' + t);
     assert.ok(!systemPrompt('chat', '', '2026-12-20', []).includes('Open project folder'), 'plain chat prompt unchanged');
     assert.ok(systemPrompt('chat', '', '2026-12-20', [], { aboutProjects: true }).endsWith(ABOUT_PROJECTS));
+    assert.ok(systemPrompt('chat', '', '2026-12-20', [], { aboutProjects: true, dev: true }).includes(ABOUT_PROJECTS));
     assert.ok(!systemPrompt('coder', 'x', '2026-12-20', [], { aboutProjects: true }).includes(ABOUT_PROJECTS), 'project mode has real tools instead');
+    // "Offline" isn't "isolated": project mode says run_command reaches other installed tools.
+    assert.match(systemPrompt('coder', 'x', '2026-12-20'), /claude -p/);
+    assert.ok(!systemPrompt('chat', '', '2026-12-20', []).includes('claude -p'), 'plain chat has no commands to run');
+    // Dev edition, opened on swper's own source: the prompt says this is its harness and how to change it.
+    // A release copy says its harness is fixed, even on swper's source, and never offers to build itself.
+    const { SELF_SOURCE, SELF_CUSTOM, HARNESS_FIXED, ABOUT_SELF_DEV } = require('../web/agent.js');
+    assert.ok(systemPrompt('coder', 'x', '2026-12-20', [], { selfSource: 'custom', dev: true }).includes(SELF_CUSTOM), 'Developer Mode copy');
+    assert.match(HARNESS_FIXED, /Developer Mode/, 'normal mode points to Developer Mode');
+    assert.ok(systemPrompt('coder', 'x', '2026-12-20', [], { selfSource: true, dev: true }).includes(SELF_SOURCE));
+    assert.ok(!systemPrompt('coder', 'x', '2026-12-20', [], { dev: true }).includes(SELF_SOURCE), 'other projects: just where swper\'s source is');
+    for (const o of [{}, { selfSource: true }]) {
+      const rel = systemPrompt('coder', 'x', '2026-12-20', [], o);
+      assert.ok(rel.includes(HARNESS_FIXED) && !rel.includes(SELF_SOURCE), 'release: harness fixed, own version welcome');
+    }
+    assert.ok(!systemPrompt('chat', '', '2026-12-20', [], { aboutProjects: true }).includes(ABOUT_SELF_DEV), 'release chat: not a dev edition');
+    assert.ok(systemPrompt('chat', '', '2026-12-20', [], { aboutProjects: true, dev: true }).endsWith(ABOUT_SELF_DEV));
+    for (const [files, dev, want] of [[['scripts/self_build.sh', 'web/agent.js'], true, SELF_SOURCE], [['BASE_VERSION', 'web/agent.js'], true, SELF_CUSTOM], [['web/agent.js'], true, null], [['scripts/self_build.sh', 'web/agent.js'], false, null], [['BASE_VERSION', 'web/agent.js'], false, null]]) {
+      const s = new Agent({ baseUrl: 'http://x', today: '2026-12-20', dev, tools: { read: async p => { if (files.includes(p)) return 'x'; throw new Error('missing'); } } });
+      s.reset('coder', 'x');
+      await s.loadMemory(); s.refreshSystem();
+      const sys = s.messages[0].content;
+      assert.ok(want ? sys.includes(want) : !sys.includes(SELF_SOURCE) && !sys.includes(SELF_CUSTOM), 'self-source detection: ' + files.join(',') + (dev ? ' (dev)' : ' (release)'));
+    }
     const seen = [];
     const a = new Agent({ today: '2026-12-20' });
     a.complete = async () => { seen.push(a.messages[0].content); return { content: 'ok', toolCalls: [] }; };
@@ -371,6 +395,24 @@ const results = e => e.filter(x => x.type === 'tool').map(x => x.result);
   }
 
   {
+    // Developer Mode: every edit to swper's own copy asks the person (o.self), and "no" stops it.
+    const files = { 'web/agent.js': 'a', 'BASE_VERSION': '0.1.0' };
+    const tools = { read: async p => { if (p in files) return files[p]; throw new Error('missing'); },
+      write: async (p, c) => { files[p] = c; return 'ok'; }, list: async () => '' };
+    for (const allow of [true, false]) {
+      const asked = [];
+      files['web/agent.js'] = 'a';
+      fakeModel([[['edit_file', { path: 'web/agent.js', old_text: 'a', new_text: 'b' }]], 'Done.']);
+      const ag = new Agent({ baseUrl: 'http://x', tools, dev: true, today: '2026-12-20', approve: async (what, o = {}) => { asked.push(o); return allow; } });
+      ag.reset('coder', 'custom');
+      await ag.send('make yourself say hi first');
+      assert.equal(ag.selfSource, 'custom');
+      assert.ok(asked.some(o => o.self), 'self-edit asks');
+      assert.equal(files['web/agent.js'], allow ? 'b' : 'a', allow ? 'allowed edit lands' : 'declined edit does not');
+    }
+  }
+
+  {
     // First run: a request with nothing to search for gets one short question back; a request
     // that names something goes straight to the search.
     const { vagueFind } = require('../web/agent.js');
@@ -406,6 +448,34 @@ const results = e => e.filter(x => x.type === 'tool').map(x => x.result);
     await c.send('where is my budget spreadsheet?');
     const t = events.find(e => e.type === 'tool' && e.name === 'find_my_files');
     assert.ok(t && t.files && t.files.some(f => /Household Budget 2019/.test(f.path)) && t.files.every(f => f.path && f.modified), 'found files reach the app');
+  }
+
+  // "Did my return hit my card?": the tools come on, the prompt asks for both proofs, the email
+  // reaches the app for its mail card, and the statement line can be read.
+  {
+    const { PERSONAL_CUE } = require('../web/agent.js');
+    for (const t of ['Did my return hit my card?', 'Has my deposit cleared?', 'Did they pay me back?'])
+      assert.ok(PERSONAL_CUE.test(t), 'should offer personal tools: ' + t);
+    assert.ok(!PERSONAL_CUE.test('How do I return a value from a function?'), 'code questions stay plain');
+    const events = [];
+    fakeModel([
+      [['search_mail', { query: 'refund' }]], [['read_mail', { id: '1003' }]],
+      [['find_my_files', { query: '4417' }]], [['read_found_file', { path: '~/Documents/Finance/Statements/Visa 4417 activity 2027-03-07.csv' }]],
+      'Yes: Trailhead Outfitters refunded $129.95 on March 2, and it posted on 03/05/2027 as TRAILHEAD OUTFITTERS CREDIT, -129.95.',
+    ]);
+    const m = new Agent({ baseUrl: 'http://x', personal: nodePersonal(fixture, '2027-03-08'), today: '2027-03-08', onEvent: e => events.push(e) });
+    m.reset('chat', '');
+    await m.send('Did my return hit my card?');
+    assert.match(m.messages[0].content, /statement line exactly as written/, 'the prompt asks for both proofs');
+    fakeModel(['ok']);
+    const plain = new Agent({ baseUrl: 'http://x', personal: nodePersonal(fixture, '2027-03-08'), today: '2027-03-08' });
+    plain.reset('chat', '');
+    await plain.send('where did I save my resume?');
+    assert.ok(!/statement line exactly as written/.test(plain.messages[0].content), 'other questions keep the shorter prompt');
+    const mail = events.find(e => e.type === 'tool' && e.name === 'read_mail');
+    assert.ok(mail && mail.mail && mail.mail.id === '1003' && /129\.95/.test(mail.mail.body) && /Trailhead/.test(mail.mail.from), 'the email reaches the app for its card');
+    const line = events.find(e => e.type === 'tool' && e.name === 'read_found_file');
+    assert.ok(line && line.ok && /TRAILHEAD OUTFITTERS CREDIT,-129\.95/.test(line.result), 'the statement line is read');
   }
 
   console.log('agent_unit: all checks passed');

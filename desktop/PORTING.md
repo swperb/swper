@@ -115,8 +115,10 @@ Phase 3:
   `desktop/Info.plist`.
 - Linux and Windows packages (`.github/workflows/desktop.yml`): on GitHub's Linux and Windows
   machines, tests (Linux), then `.deb` + `.AppImage` and `.msi` + setup `.exe` with llama.cpp's
-  own prebuilt llama-server (Vulkan), pinned by SHA-256 in `desktop/llama.json` and checked by
-  `desktop/fetch-llama.sh`. Kept as build artifacts; nothing is published from CI.
+  own prebuilt llama-server (Vulkan; on Windows also the CUDA 12.4 build in `llama/cuda`, which
+  runs on NVIDIA GPUs and falls back to Vulkan), pinned by SHA-256 in `desktop/llama.json` and
+  checked by `desktop/fetch-llama.sh`. Kept as build artifacts; `release.yml` publishes them on a
+  version tag.
 - Mac release (`desktop/release-mac.sh`): builds, privacy-scans, signs with Developer ID,
   notarizes and staples (scripts/sign_and_notarize.sh), adds the signed
   `desktop-macos-aarch64` entry to update.json, and makes a notarized disk image in

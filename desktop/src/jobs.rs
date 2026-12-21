@@ -4,6 +4,7 @@ use crate::{paths, tools::Tools};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use crate::proc::no_window;
 
 pub struct Job {
     pub id: String,
@@ -68,27 +69,24 @@ pub fn check_command(cmd: &str, allowed: &[String]) -> Result<(), String> {
 }
 
 pub fn stamp() -> String {
-    // yyyyMMdd-HHmm in local time, without a date library.
-    let out = Command::new(if cfg!(windows) { "powershell" } else { "date" })
-        .args(if cfg!(windows) { vec!["-NoProfile", "-Command", "Get-Date -Format yyyyMMdd-HHmm"] } else { vec!["+%Y%m%d-%H%M"] })
-        .output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-    if out.len() == 13 { out } else { format!("{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)) }
+    // yyyyMMdd-HHmm in local time.
+    chrono::Local::now().format("%Y%m%d-%H%M").to_string()
 }
 
 /// Keeps the computer from sleeping while this swper runs (macOS caffeinate, Linux systemd-inhibit).
 pub fn keep_awake() -> Option<Child> {
     let pid = std::process::id().to_string();
     if cfg!(target_os = "macos") {
-        Command::new("/usr/bin/caffeinate").args(["-i", "-w", &pid]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()
+        no_window(&mut Command::new("/usr/bin/caffeinate")).args(["-i", "-w", &pid]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()
     } else if cfg!(target_os = "linux") {
-        Command::new("systemd-inhibit").args(["--what=idle:sleep", "--who=swper", "--why=swper is working on an overnight job", "sleep", "infinity"])
+        no_window(&mut Command::new("systemd-inhibit")).args(["--what=idle:sleep", "--who=swper", "--why=swper is working on an overnight job", "sleep", "infinity"])
             .stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()
     } else { None }   // Windows: phase 3 (SetThreadExecutionState)
 }
 
 pub fn on_battery() -> bool {
     if cfg!(target_os = "macos") {
-        return Command::new("/usr/bin/pmset").args(["-g", "batt"]).output().map(|o| String::from_utf8_lossy(&o.stdout).contains("Battery Power")).unwrap_or(false);
+        return no_window(&mut Command::new("/usr/bin/pmset")).args(["-g", "batt"]).output().map(|o| String::from_utf8_lossy(&o.stdout).contains("Battery Power")).unwrap_or(false);
     }
     if cfg!(target_os = "linux") {
         return std::fs::read_dir("/sys/class/power_supply").map(|rd| rd.flatten().any(|e| {

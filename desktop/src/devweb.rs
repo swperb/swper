@@ -1,5 +1,5 @@
 // Dev mode (SWPER_WEB set to a web/ folder): the page is read from that folder instead of the
-// copy built into the app, and reloads when a file in it changes. A stylesheet change swaps the
+// copy built into the app (custom::PageAssets; Developer Mode uses the same reloads), and reloads when a file in it changes. A stylesheet change swaps the
 // CSS in place; any other change saves the chat and reloads. While swper is working (the page
 // says so with devBusy) reloads wait, so a change never cuts a reply or an overnight job short.
 // A port of WebWatcher and setDevBusy in app/main.swift.
@@ -15,23 +15,6 @@ pub fn dir() -> Option<PathBuf> {
     std::env::var_os("SWPER_WEB").map(PathBuf::from).filter(|d| d.join("index.html").is_file())
 }
 
-/// Serves the page from the folder, falling back to the built-in copy.
-pub struct DiskAssets<R: Runtime> { pub dir: PathBuf, pub built_in: Box<dyn Assets<R>> }
-
-impl<R: Runtime> Assets<R> for DiskAssets<R> {
-    fn get(&self, key: &AssetKey) -> Option<Cow<'_, [u8]>> {
-        let rel = key.as_ref().trim_start_matches('/');
-        let p = self.dir.join(rel);
-        // Only files inside the folder.
-        if !rel.split(['/', '\\']).any(|s| s == "..") {
-            if let Ok(b) = std::fs::read(&p) { return Some(Cow::Owned(b)); }
-        }
-        self.built_in.get(key)
-    }
-    fn iter(&self) -> Box<AssetsIter<'_>> { self.built_in.iter() }
-    fn csp_hashes(&self, html_path: &AssetKey) -> Box<dyn Iterator<Item = CspHash<'_>> + '_> { self.built_in.csp_hashes(html_path) }
-}
-
 /// Stands in for a moment while the built-in assets are wrapped.
 pub struct NoAssets;
 impl<R: Runtime> Assets<R> for NoAssets {
@@ -45,7 +28,8 @@ pub struct DevState { pub busy: bool, pending: BTreeSet<String> }
 
 fn busy_file() -> Option<PathBuf> { std::env::var_os("SWPER_DEV_BUSY_FILE").map(PathBuf::from) }
 
-fn reload<R: Runtime>(app: &AppHandle<R>) {
+pub fn reload<R: Runtime>(app: &AppHandle<R>) {
+    crate::custom::reloading();
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.eval("window.swperBeforeReload && window.swperBeforeReload(); location.reload()");
     }

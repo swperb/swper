@@ -18,6 +18,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use crate::proc::no_window;
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
@@ -258,7 +259,7 @@ impl Updater {
             let unpacked = vdir.join("app");
             let _ = std::fs::remove_dir_all(&unpacked);
             std::fs::create_dir_all(&unpacked).map_err(|x| x.to_string())?;
-            let ok = Command::new("/usr/bin/ditto").arg("-x").arg("-k").arg(payload).arg(&unpacked).status().map(|s| s.success()).unwrap_or(false);
+            let ok = no_window(&mut Command::new("/usr/bin/ditto")).arg("-x").arg("-k").arg(payload).arg(&unpacked).status().map(|s| s.success()).unwrap_or(false);
             let app = unpacked.join("swper.app");
             if !ok || !app.exists() { return Err("The update couldn't be unpacked.".into()); }
             self.verify_mac(&app, version)?;
@@ -272,7 +273,7 @@ impl Updater {
     /// Check 4 on a Mac: the same app, the announced version, signed by the same team.
     fn verify_mac(&self, app: &Path, version: &str) -> Result<(), String> {
         let plist = app.join("Contents/Info.plist");
-        let read = |k: &str| Command::new("/usr/libexec/PlistBuddy").args(["-c", &format!("Print :{k}")]).arg(&plist).output()
+        let read = |k: &str| no_window(&mut Command::new("/usr/libexec/PlistBuddy")).args(["-c", &format!("Print :{k}")]).arg(&plist).output()
             .ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
         if read("CFBundleIdentifier") != self.identifier { return Err("The update is a different app, so swper ignored it.".into()); }
         if read("CFBundleShortVersionString") != version { return Err("The update's version doesn't match what was announced.".into()); }
@@ -287,11 +288,11 @@ impl Updater {
         } else {
             format!("=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"{team}\"")
         };
-        let ok = Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict", "-R"]).arg(&req).arg(app)
+        let ok = no_window(&mut Command::new("/usr/bin/codesign")).args(["--verify", "--deep", "--strict", "-R"]).arg(&req).arg(app)
             .stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
         if !ok { return Err("The update isn't signed by swper's developer, so swper ignored it.".into()); }
         if std::env::var_os("SWPER_UPDATE_SKIP_GATEKEEPER").is_none() {
-            let ok = Command::new("/usr/sbin/spctl").args(["--assess", "--type", "execute"]).arg(app)
+            let ok = no_window(&mut Command::new("/usr/sbin/spctl")).args(["--assess", "--type", "execute"]).arg(app)
                 .stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
             if !ok { return Err("macOS didn't accept the update (it isn't notarized), so swper ignored it.".into()); }
         }
@@ -320,7 +321,7 @@ impl Updater {
                  if ($p.ExitCode -eq 0) {{ 'ok {version}' | Set-Content '{r}' }} else {{ 'failed {version} the installer stopped with code ' + $p.ExitCode | Set-Content '{r}' }}; \
                  if ({rl}) {{ Start-Process -FilePath '{t}' }}",
                 s = staged.display(), r = result.display(), t = target.display(), rl = if relaunch { "$true" } else { "$false" });
-            Command::new("powershell").args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps]).spawn().is_ok()
+            no_window(&mut Command::new("powershell")).args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps]).spawn().is_ok()
         } else {
             let script = self.dir.join("install.sh");
             let open = if cfg!(target_os = "macos") { r#"open "$target""# } else { r#"nohup "$target" >/dev/null 2>&1 &"# };
@@ -339,7 +340,7 @@ if [ "$relaunch" = 1 ]; then {open}; fi
 "#);
             let backup = self.dir.join("previous").join(target.file_name().unwrap_or_default());
             std::fs::write(&script, text).is_ok()
-                && Command::new("/bin/sh").arg(&script).arg(&pid).arg(&target).arg(&staged).arg(&backup)
+                && no_window(&mut Command::new("/bin/sh")).arg(&script).arg(&pid).arg(&target).arg(&staged).arg(&backup)
                     .arg(if relaunch { "1" } else { "0" }).arg(&result).arg(&version)
                     .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok()
         };
@@ -381,14 +382,14 @@ fn hash_file(p: &Path) -> Result<(String, u64), String> {
 /// The team that signed a Mac app, or None (ad hoc or unsigned).
 fn team_id(app: &Path) -> Option<String> {
     if !cfg!(target_os = "macos") { return None; }
-    let out = Command::new("/usr/bin/codesign").arg("-dv").arg(app).output().ok()?;
+    let out = no_window(&mut Command::new("/usr/bin/codesign")).arg("-dv").arg(app).output().ok()?;
     let text = String::from_utf8_lossy(&out.stderr);
     text.lines().find_map(|l| l.strip_prefix("TeamIdentifier=")).map(str::trim).filter(|t| *t != "not set" && !t.is_empty()).map(String::from)
 }
 
 fn os_version() -> Option<String> {
     if !cfg!(target_os = "macos") { return None; }
-    let out = Command::new("/usr/bin/sw_vers").arg("-productVersion").output().ok()?;
+    let out = no_window(&mut Command::new("/usr/bin/sw_vers")).arg("-productVersion").output().ok()?;
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
 }
 

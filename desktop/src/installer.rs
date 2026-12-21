@@ -8,7 +8,10 @@
 // Fast start: if the build pins a small "quick" model and it is at hand, swper answers with it
 // while the full model copies or downloads in the background ("upgrade"); the page switches
 // between turns (switchModel), and the small one is deleted once the full one has taken over.
+// A model marked "big" in models.json is always downloaded behind the 9B that would fit without
+// it ("step"): the 4B answers first, then the 9B, then the big one, so nobody waits for it.
 use crate::paths;
+use crate::proc::no_window;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Seek, Write};
@@ -40,6 +43,17 @@ pub fn pick(models: &[Value], mac: bool, memory_gb: u64, vram_gb: u64) -> Option
             && memory_gb >= need(m, "ram_gb").unwrap_or(0))).flatten())
 }
 
+/// On a computer whose best model is a big one: the model it would get without the big ones,
+/// which answers while the big one downloads. None otherwise.
+pub fn step_for(models: &[Value], mac: bool, memory_gb: u64, vram_gb: u64) -> Option<usize> {
+    let big = |m: &Value| m.get("big").and_then(|b| b.as_bool()) == Some(true);
+    let best = pick(models, mac, memory_gb, vram_gb)?;
+    if !big(&models[best]) { return None; }
+    let small: Vec<usize> = (0..models.len()).filter(|&i| !big(&models[i])).collect();
+    let list: Vec<Value> = small.iter().map(|&i| models[i].clone()).collect();
+    pick(&list, mac, memory_gb, vram_gb).map(|i| small[i])
+}
+
 #[derive(Default)]
 struct State { quick_first: bool, phase: String, message: String, detail: String, progress: f64, up_phase: String, up_message: String, up_progress: f64, full: Option<PathBuf> }
 
@@ -48,6 +62,8 @@ pub struct Installer {
     /// The model that fits this computer best (installer::pick), even when another is kept.
     pub best: Option<String>,
     pub quick: Option<Expected>,
+    /// The 9B that answers while a big model downloads (step_for), or None.
+    pub step: Option<Expected>,
     pub dir: PathBuf,
     state: Mutex<State>,
 }
@@ -70,10 +86,14 @@ impl Installer {
         let options: Vec<Expected> = list.iter().filter_map(parse).collect();
         // A listed model already on this computer is kept, so nobody downloads another 6-10 GB
         // only because a better fit exists; otherwise the best one this computer can run.
-        let best = pick(&list, cfg!(target_os = "macos"), hw.memory_gb, hw.vram_gb).and_then(|i| parse(&list[i]));
+        let mac = cfg!(target_os = "macos");
+        let best = pick(&list, mac, hw.memory_gb, hw.vram_gb).and_then(|i| parse(&list[i]));
+        let step = step_for(&list, mac, hw.memory_gb, hw.vram_gb).and_then(|i| parse(&list[i]));
         let quick = v.get("quick").and_then(parse);
-        // The quick model on disk is only a stand-in, unless it is itself the best fit here.
-        let stand_in = |e: &Expected| quick.as_ref().is_some_and(|q| q.file == e.file) && best.as_ref().map_or(true, |b| b.file != e.file);
+        // The quick model (and the step before a big one) on disk only stands in, unless it is
+        // itself the best fit here.
+        let stand_in = |e: &Expected| [quick.as_ref(), step.as_ref()].into_iter().flatten().any(|q| q.file == e.file)
+            && best.as_ref().map_or(true, |b| b.file != e.file);
         let mut expected = options.iter().find(|e| installed_in(&dir, e).is_some() && !stand_in(e)).cloned().or_else(|| best.clone());
         let best = best.map(|b| b.file);
         // Where the quick model is the model, there is nothing to answer ahead of.
@@ -82,7 +102,9 @@ impl Installer {
         if let (Some(e), Ok(u)) = (expected.as_mut(), std::env::var("SWPER_MODEL_URL")) {
             if u.starts_with("https://") || (u.starts_with("http://127.0.0.1") && std::env::var("SWPER_TEST_DOWNLOAD").is_ok()) { e.url = Some(u); }
         }
-        Installer { expected, best, quick, dir, state: Mutex::new(State { phase: "checking".into(), ..Default::default() }) }
+        // The step only matters while the big model is the one to get.
+        let step = step.filter(|_| expected.as_ref().map(|e| &e.file) == best.as_ref());
+        Installer { expected, best, quick, step, dir, state: Mutex::new(State { phase: "checking".into(), ..Default::default() }) }
     }
 
     pub fn set(&self, phase: &str, message: &str, progress: f64, background: bool) {
@@ -101,8 +123,33 @@ impl Installer {
         json!({"phase": s.phase, "message": s.message, "detail": s.detail, "progress": s.progress, "quickFirst": s.quick_first,
                "upgrade": {"phase": s.up_phase, "message": s.up_message, "progress": s.up_progress}})
     }
-    pub fn set_full(&self, p: PathBuf) { self.state.lock().unwrap().full = Some(p); }
-    pub fn full(&self) -> Option<PathBuf> { self.state.lock().unwrap().full.clone() }
+    /// A better model is in place: the page switches to it between turns (switchModel).
+    pub fn offer(&self, p: PathBuf) {
+        let mut s = self.state.lock().unwrap();
+        s.full = Some(p); s.up_phase = "ready".into(); s.up_message.clear(); s.up_progress = 1.0;
+    }
+    /// The model to switch to now, once. A later one may be on its way behind it.
+    pub fn take_offer(&self) -> Option<PathBuf> {
+        let mut s = self.state.lock().unwrap();
+        let p = s.full.take();
+        if p.is_some() && s.up_phase == "ready" { s.up_phase.clear(); }
+        p
+    }
+    /// Whether `p` is the model this computer keeps (not one standing in for it).
+    pub fn is_final(&self, p: &Path) -> bool {
+        self.expected.as_ref().map_or(true, |e| p.file_name().is_some_and(|n| n.to_string_lossy() == e.file))
+    }
+
+    /// What answers before the model this computer keeps is in place: the step (9B) if it's here
+    /// already, else the small model, else (no small one to be had) the step, got first. Then the
+    /// models to get behind it, best last.
+    pub fn stand_in(&self) -> Option<(PathBuf, Vec<Expected>)> {
+        let e = self.expected.clone()?;
+        if let Some(p) = self.step.as_ref().and_then(|s| self.installed(s)) { return Some((p, vec![e])); }
+        if let Some(p) = self.prepare_quick() { return Some((p, self.step.iter().cloned().chain([e]).collect())); }
+        let s = self.step.clone()?;
+        Some((self.prepare_one(&s, false)?, vec![e]))
+    }
 
     /// A model that can be used now, without copying, or None.
     pub fn ready_model(&self) -> Option<PathBuf> {
@@ -112,13 +159,20 @@ impl Installer {
 
     pub fn installed(&self, e: &Expected) -> Option<PathBuf> { installed_in(&self.dir, e) }
 
-    /// A copy of the model shipped with the app: a ".model" folder next to it, or (Mac) on a
-    /// mounted read-only volume, which is how swper's disk image carries it.
+    /// A copy of the model already on this computer or a drive plugged into it, so a slow or
+    /// missing internet connection isn't needed: a ".model" folder next to the app, or (Mac) on
+    /// a mounted read-only volume, which is how swper's disk image carries it; or the model file
+    /// itself in Downloads or at the top of a USB stick or other drive (copied there from any
+    /// computer with a good connection). Only a file of exactly the pinned size is taken, and the
+    /// copy is refused unless its SHA-256 matches too.
     pub fn find_source(&self, e: &Expected) -> Option<PathBuf> {
         let exe = std::env::current_exe().ok()?;
-        let mut places: Vec<PathBuf> = exe.ancestors().skip(1).take(4).map(Path::to_path_buf).collect();
-        places.extend(read_only_volumes());
-        places.into_iter().map(|p| p.join(".model").join(&e.file)).find(|f| size(f) == Some(e.bytes))
+        let mut places: Vec<PathBuf> = exe.ancestors().skip(1).take(4).map(|p| p.join(".model")).collect();
+        places.extend(read_only_volumes().into_iter().map(|p| p.join(".model")));
+        let home = crate::paths::home();
+        places.push(home.join("Downloads"));
+        for d in drives() { places.push(d.join(".model")); places.push(d.join("swper")); places.push(d); }
+        first_of_size(places, e)
     }
 
     /// The small model, ready to use (copying it first if needed), or None.
@@ -129,7 +183,7 @@ impl Installer {
         // A download with no model at hand: fetch the small one first (a third of the size), so
         // the first answer comes minutes sooner, then the full one behind it.
         let url = q.url.clone()?;
-        if self.expected.as_ref().and_then(|e| self.find_source(e)).is_some() { return None; }
+        if self.step.as_ref().or(self.expected.as_ref()).and_then(|e| self.find_source(e)).is_some() { return None; }
         self.state.lock().unwrap().quick_first = true;
         let r = loop {
             match self.download(&url, &q, false) {
@@ -150,6 +204,13 @@ impl Installer {
             else { self.fail("swper couldn't find its AI model. Downloading swper again should fix this.", &format!("No model is pinned in this build. A .gguf model can go in {} or SWPER_MODEL.", self.dir.display())); }
             return None;
         };
+        self.prepare_one(&e, background)
+    }
+
+    /// Blocks until `e` is installed (copying or downloading it). Its path, or None after set("failed", ...).
+    pub fn prepare_one(&self, e: &Expected, background: bool) -> Option<PathBuf> {
+        if let Some(p) = self.installed(e) { return Some(p); }
+        let e = e.clone();
         loop {
             if let Some(src) = self.find_source(&e) {
                 if let Some(p) = self.copy(&src, &e, background) { return Some(p); }
@@ -165,7 +226,7 @@ impl Installer {
             }
             self.set("waiting", if cfg!(target_os = "macos") {
                 "swper needs one more file from its disk image. Double-click swper's disk image (the .dmg file, usually in Downloads) to open it again. swper will carry on by itself."
-            } else { "swper can't find its model file and has no address to download it from." }, 0.0, background);
+            } else { "swper can't find its model file and has no address to download it from. Put the file in Downloads or on a USB stick, and swper carries on by itself." }, 0.0, background);
             std::thread::sleep(Duration::from_secs(2));
         }
     }
@@ -246,7 +307,8 @@ impl Installer {
             }
             Err(msg) => {
                 let _ = msg;
-                self.set("waiting", "swper needs the internet once to finish getting ready. It carries on by itself when this computer is back online.", 0.0, background);
+                self.set("waiting", &format!("swper needs the internet once to finish getting ready. It carries on by itself when this computer is back online, \
+                    or when it finds its model file, {}, in Downloads or on a USB stick plugged into this computer.", e.file), 0.0, background);
                 Download::Retry
             }
         }
@@ -256,7 +318,8 @@ impl Installer {
     /// Only swper puts files there.
     pub fn remove_others(&self, extra: &[String], quick_too: bool) {
         let mut keep: Vec<String> = extra.to_vec();
-        for e in [self.expected.as_ref(), if quick_too { None } else { self.quick.as_ref() }].into_iter().flatten() {
+        let stand_ins = if quick_too { [None, None] } else { [self.quick.as_ref(), self.step.as_ref()] };
+        for e in [self.expected.as_ref()].into_iter().chain(stand_ins).flatten() {
             keep.extend([e.file.clone(), format!("{}.sha256", e.file), format!(".{}.partial", e.file), format!(".{}.download", e.file)]);
         }
         let Ok(rd) = std::fs::read_dir(&self.dir) else { return };
@@ -268,10 +331,16 @@ impl Installer {
         }
     }
 
-    /// Once the full model answers, the small one isn't needed.
-    pub fn remove_quick(&self) {
-        if self.expected.as_ref().and_then(|e| self.installed(e)).is_some() { self.remove_others(&[], true); }
+    /// Once the model this computer keeps answers, the ones that stood in for it aren't needed,
+    /// except the small one on a PC with a graphics card (keep): when another program holds much
+    /// of the card, swper answers with it instead.
+    pub fn remove_quick(&self, keep: bool) {
+        if self.expected.as_ref().and_then(|e| self.installed(e)).is_none() { return }
+        let small: Vec<String> = if keep { self.quick.iter().flat_map(|q| [q.file.clone(), format!("{}.sha256", q.file)]).collect() } else { vec![] };
+        self.remove_others(&small, true);
     }
+    /// The small model, if it's on disk and checked.
+    pub fn quick_installed(&self) -> Option<PathBuf> { self.quick.as_ref().and_then(|q| self.installed(q)) }
 }
 
 fn marker_of(p: &Path) -> PathBuf { PathBuf::from(format!("{}.sha256", p.display())) }
@@ -316,7 +385,7 @@ fn free_bytes(dir: &Path) -> Option<u64> {
     {
         let mut d = dir.to_path_buf();
         while !d.exists() { if !d.pop() { return None; } }
-        let out = std::process::Command::new("df").args(["-k", &d.to_string_lossy()]).output().ok()?;
+        let out = no_window(&mut std::process::Command::new("df")).args(["-k", &d.to_string_lossy()]).output().ok()?;
         let text = String::from_utf8_lossy(&out.stdout);
         return text.lines().nth(1)?.split_whitespace().nth(3)?.parse::<u64>().ok().map(|k| k * 1024);
     }
@@ -324,11 +393,28 @@ fn free_bytes(dir: &Path) -> Option<u64> {
     { let _ = dir; None }
 }
 
+/// The first place holding the model file at exactly its pinned size.
+fn first_of_size(places: Vec<PathBuf>, e: &Expected) -> Option<PathBuf> {
+    places.into_iter().map(|p| p.join(&e.file)).find(|f| size(f) == Some(e.bytes))
+}
+
+/// Drives plugged into this computer (USB sticks, external disks): /Volumes on a Mac, the drive
+/// letters other than C: on Windows, /media and /run/media on Linux.
+fn drives() -> Vec<PathBuf> {
+    let list = |d: &Path| std::fs::read_dir(d).map(|r| r.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect::<Vec<_>>()).unwrap_or_default();
+    if cfg!(target_os = "macos") { return list(Path::new("/Volumes")); }
+    if cfg!(windows) { return (b'D'..=b'Z').map(|c| PathBuf::from(format!("{}:\\", c as char))).filter(|p| p.exists()).collect(); }
+    let user = std::env::var("USER").unwrap_or_default();
+    let mut out = Vec::new();
+    for base in ["/media".to_string(), format!("/media/{user}"), format!("/run/media/{user}")] { out.extend(list(Path::new(&base))); }
+    out
+}
+
 /// Read-only volumes (Mac): a downloaded disk image always is one.
 fn read_only_volumes() -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]
     {
-        let out = std::process::Command::new("/sbin/mount").output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+        let out = no_window(&mut std::process::Command::new("/sbin/mount")).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
         return out.lines().filter(|l| l.contains("read-only") && l.contains(" on /Volumes/"))
             .filter_map(|l| l.split(" on ").nth(1)?.split(" (").next().map(PathBuf::from)).collect();
     }
@@ -341,6 +427,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_model_brought_on_a_stick_is_found_by_its_exact_size() {
+        let dir = std::env::temp_dir().join(format!("swper-src-{}", std::process::id()));
+        let (a, b) = (dir.join("Downloads"), dir.join("USB"));
+        std::fs::create_dir_all(&a).unwrap(); std::fs::create_dir_all(&b).unwrap();
+        let e = Expected { file: "m.gguf".into(), bytes: 5, sha256: String::new(), url: None };
+        assert_eq!(first_of_size(vec![a.clone(), b.clone()], &e), None);
+        std::fs::write(a.join("m.gguf"), b"1234").unwrap();
+        std::fs::write(b.join("m.gguf"), b"12345").unwrap();
+        assert_eq!(first_of_size(vec![a.clone(), b.clone()], &e), Some(b.join("m.gguf")), "the wrong size is never taken");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn each_machine_gets_the_best_model_it_can_run() {
         let v: Value = serde_json::from_str(include_str!("../models.json")).unwrap();
         let list = v["models"].as_array().unwrap();
@@ -349,6 +448,17 @@ mod tests {
         assert_eq!(name(pick(list, true, 16, 0)).as_deref(), Some("Q6_K"));
         assert_eq!(name(pick(list, true, 24, 0)).as_deref(), Some("Q6_K"));
         assert_eq!(name(pick(list, true, 36, 0)).as_deref(), Some("Q8_0"));
+        // Big machines: the 35B-A3B, behind the 9B that would fit without it.
+        assert_eq!(name(pick(list, true, 48, 0)).as_deref(), Some("Q8_0"), "48 GB Macs keep the 9B");
+        assert_eq!(name(pick(list, true, 64, 0)).as_deref(), Some("Qwen_Qwen3.5-35B-A3B-Q8_0"));
+        assert_eq!(name(pick(list, true, 128, 0)).as_deref(), Some("Qwen_Qwen3.5-35B-A3B-Q8_0"));
+        assert_eq!(name(step_for(list, true, 64, 0)).as_deref(), Some("Q8_0"));
+        assert_eq!(name(pick(list, false, 64, 24)).as_deref(), Some("Qwen_Qwen3.5-35B-A3B-IQ4_XS"), "a 4090");
+        assert_eq!(name(pick(list, false, 64, 32)).as_deref(), Some("Qwen_Qwen3.5-35B-A3B-Q5_K_M"), "a 5090");
+        assert_eq!(name(pick(list, false, 128, 48)).as_deref(), Some("Qwen_Qwen3.5-35B-A3B-Q8_0"));
+        assert_eq!(name(step_for(list, false, 64, 24)).as_deref(), Some("Q8_0"));
+        assert_eq!(name(pick(list, false, 128, 0)).as_deref(), Some("Q4_K_M"), "no GPU: never a big one");
+        for m in list.iter().filter(|m| m["big"] == true) { assert!(m["file"].as_str().unwrap().contains("35B-A3B")); }
         // PCs: the GPU's memory decides; without a big enough GPU, the CPU model.
         assert_eq!(name(pick(list, false, 32, 16)).as_deref(), Some("Q8_0"));
         assert_eq!(name(pick(list, false, 32, 12)).as_deref(), Some("Q6_K"));
@@ -370,7 +480,27 @@ mod tests {
         assert_eq!(crate::server::context_for(true, 16, 0), 32_768);
         assert_eq!(crate::server::context_for(true, 8, 0), 8_192);
         assert_eq!(crate::server::context_for(false, 32, 16), 131_072);
+        assert_eq!(crate::server::context_for(false, 64, 24), 65_536);
+        assert_eq!(crate::server::context_for(false, 64, 32), 131_072);
+        assert_eq!(crate::server::context_for(true, 64, 0), 131_072);
+        assert_eq!(crate::server::context_for(true, 128, 0), 262_144);
+        assert_eq!(crate::server::context_for(true, 48, 0), 262_144);
         assert_eq!(crate::server::context_for(false, 32, 8), 32_768);
+    }
+
+    #[test]
+    fn a_big_model_comes_after_the_9b() {
+        let list: Vec<Value> = serde_json::from_str(r#"[
+            {"file": "big.gguf", "mac_gb": 64, "vram_gb": 24, "big": true},
+            {"file": "9b.gguf", "mac_gb": 16, "vram_gb": 8},
+            {"file": "4b.gguf", "mac_gb": 0, "vram_gb": 0, "cpu": true, "ram_gb": 0}]"#).unwrap();
+        let f = |i: Option<usize>| i.map(|i| list[i]["file"].as_str().unwrap());
+        assert_eq!(f(pick(&list, true, 64, 0)), Some("big.gguf"));
+        assert_eq!(f(step_for(&list, true, 64, 0)), Some("9b.gguf"), "the 9B answers while the big one downloads");
+        assert_eq!(f(step_for(&list, true, 32, 0)), None, "no big model, no step");
+        assert_eq!(f(step_for(&list, false, 32, 24)), Some("9b.gguf"));
+        assert_eq!(f(step_for(&list, false, 32, 16)), None);
+        assert_eq!(f(step_for(&list, false, 64, 0)), None, "no GPU: the CPU model, never a big one");
     }
 
     fn fixture(name: &str, body: &[u8]) -> (Installer, Expected, PathBuf) {
@@ -384,6 +514,7 @@ mod tests {
         i.dir = root.join("models");
         i.expected = Some(e.clone());
         i.quick = None;
+        i.step = None;
         (i, e, src)
     }
 
