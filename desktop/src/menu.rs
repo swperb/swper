@@ -44,6 +44,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>, auto_update: bool) -> tauri::Result
 
 pub fn on_event<R: Runtime>(app: &AppHandle<R>, e: MenuEvent) {
     let id = e.id().as_ref();
+    if crate::ambient::on_menu(app, id) { return; }
     match id {
         "checkUpdates" => { if let Some(u) = crate::UPDATER.get() { std::thread::spawn(move || u.check(true)); } }
         "autoUpdate" => { if let Some(u) = crate::UPDATER.get() { u.set_automatic(!u.automatic()); } }

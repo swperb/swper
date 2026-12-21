@@ -188,6 +188,15 @@ work. Nothing to set up.
   so BIGRIG thinks harder, not just faster; the overnight job handed off too; several tries checked
   against the project's build and tests, run on the stronger machine.
 
+## swper anywhere on the computer (2026-12-21)
+- **Done:** Option+Space brings up a small bar anywhere: ask, the answer streams in, "Open in
+  swper" continues in the window. A menu-bar item says calmly what swper is doing (Thinking…,
+  BIGRIG is helping, Overnight job running). Windows and Linux get the tray and the shortcut
+  where the system allows; otherwise swper does without, quietly. See
+  [CONTRIBUTING.md](CONTRIBUTING.md#anywhere-on-the-computer-optionspace-and-the-menu-bar).
+- **Next:** a true floating panel on the Mac (it shows over full-screen apps without bringing the
+  main window forward), and the bar offering BIGRIG for a big question too.
+
 ## Many sessions at home
 - One GPU box serves the model to several sessions at once; a small coordinator on the private network
   hands out tasks, keeps a shared board, and gives each session its own git worktree.

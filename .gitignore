@@ -24,6 +24,7 @@ __pycache__/
 # macOS
 .DS_Store
 tests/ui_preview/overnight.js
+tests/ui_preview/bar.js
 
 # Test apps that swper builds of itself (scripts/self_build.sh)
 build/

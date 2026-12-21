@@ -3,6 +3,7 @@
 // what is ported so far.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ambient;
 mod calendar;
 mod chats;
 mod devweb;
@@ -314,7 +315,13 @@ async fn swper(app: AppHandle, host: State<'_, Host>, op: String, args: Option<V
             Ok(json!(true))
         }
         // ---- chats: the current one, history, transcripts ----
-        "saveChat" => chats::save_chat(s(&a, "data").unwrap_or(""), s(&a, "id"), s(&a, "meta")),
+        "saveChat" => chats::save_chat(s(&a, "data").unwrap_or(""), s(&a, "id"), s(&a, "meta"), a.get("historyOnly").and_then(|v| v.as_bool()).unwrap_or(false)),
+        // The quick bar and the menu-bar item (ambient.rs).
+        "activity" => { ambient::activity(&app, &a); Ok(json!(true)) }
+        "barSize" => { ambient::size_bar(&app, a.get("height").and_then(|v| v.as_f64()).unwrap_or(60.0)); Ok(json!(true)) }
+        "barHide" => { ambient::hide_bar(&app); Ok(json!(true)) }
+        "barOpen" => { ambient::open_in_main(&app, s(&a, "id").unwrap_or("")); Ok(json!(true)) }
+        "barInfo" => Ok(json!({"shortcut": ambient::has_shortcut(&app)})),
         "loadChat" => Ok(chats::load_chat()),
         "listChats" => Ok(chats::list_chats()),
         "openChat" => Ok(chats::open_chat(s(&a, "id").unwrap_or(""))),
@@ -567,6 +574,14 @@ fn main() {
         .manage(host)
         .invoke_handler(tauri::generate_handler![swper])
         .on_menu_event(menu::on_event)
+        .on_window_event(|w, e| {
+            // Closing the main window: hidden while there's a way back (ambient.rs), otherwise quit,
+            // since the hidden quick bar would keep swper running unseen.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = e {
+                if w.label() != "main" { return; }
+                if ambient::keeps_running(w.app_handle()) { api.prevent_close(); let _ = w.hide(); } else { w.app_handle().exit(0); }
+            }
+        })
         .setup(|app| {
             #[cfg(unix)]
             let _ = STOP_APP.set(app.handle().clone());
@@ -575,6 +590,7 @@ fn main() {
             let h2 = app.handle().clone();
             std::thread::spawn(move || nightly_improve(h2));
             peers::start(app.handle());
+            ambient::setup(app.handle());
             let u = UPDATER.get_or_init(|| updater::Updater::new(&app.package_info().version.to_string(), &app.config().identifier));
             u.start(app.handle().clone());
             if cfg!(target_os = "macos") { app.set_menu(menu::build(app.handle(), u.automatic())?)?; }
@@ -590,8 +606,11 @@ fn main() {
         .build(context)
         .expect("swper failed to start");
     app.run(|app, event| {
-        if let tauri::RunEvent::Exit = event {
-            app.state::<Host>().server.lock().unwrap().stop();   // never leave the model server running
+        match event {
+            tauri::RunEvent::Exit => app.state::<Host>().server.lock().unwrap().stop(),   // never leave the model server running
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => ambient::show_main(app),   // the Dock icon brings the window back
+            _ => {}
         }
     });
 }
