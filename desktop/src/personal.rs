@@ -50,6 +50,20 @@ pub fn display(p: &Path) -> String {
     match p.strip_prefix(&h) { Ok(rel) if !h.as_os_str().is_empty() => format!("~/{}", rel.to_string_lossy()), _ => p.to_string_lossy().to_string() }
 }
 
+/// Show a file selected in Explorer. Explorer only parses `/select,"C:\a b\x.txt"`; Command
+/// would quote the whole `/select,C:\a b\x.txt` argument when the path has a space, and Explorer
+/// then opens Documents instead. Windows paths can't contain `"`, so the raw argument is safe.
+/// Explorer exits with 1 even when it worked, so it isn't waited on.
+#[cfg(windows)]
+fn reveal_windows(p: &std::path::Path) -> Result<Value, String> {
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", p.display()))
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+        .spawn().map(|_| json!(true)).map_err(|e| format!("Couldn't open it: {e}"))
+}
+#[cfg(not(windows))]
+fn reveal_windows(_: &std::path::Path) -> Result<Value, String> { unreachable!() }
+
 fn expand(p: &str) -> PathBuf {
     let path = match p.strip_prefix("~/") { Some(rest) => home().join(rest), None => PathBuf::from(p) };
     path.canonicalize().unwrap_or(path)
@@ -123,7 +137,7 @@ impl Personal {
         let os = |x: &str| std::ffi::OsString::from(x);
         match action {
             "reveal" if cfg!(target_os = "macos") => run("/usr/bin/open", vec![os("-R"), p.clone().into()]),
-            "reveal" if cfg!(windows) => { let mut a = os("/select,"); a.push(&p); run("explorer", vec![a]) }
+            "reveal" if cfg!(windows) => reveal_windows(&p),
             "reveal" => run("xdg-open", vec![p.parent().unwrap_or(&p).into()]),
             "open" if cfg!(target_os = "macos") => run("/usr/bin/open", vec![p.clone().into()]),
             "open" if cfg!(windows) => run("explorer", vec![p.clone().into()]),
