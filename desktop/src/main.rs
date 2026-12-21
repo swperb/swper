@@ -97,7 +97,7 @@ static MACHINE: Mutex<Value> = Mutex::new(Value::Null);
 fn index_and_start(host: &Host, model: std::path::PathBuf) {
     let inst = &host.installer;
     let (memory, vram, hw_context) = { let sv = host.server.lock().unwrap(); (sv.hardware.memory_gb, sv.hardware.vram_gb, sv.hardware.context) };
-    let machine = indexer::Machine::detect(memory, vram);
+    let machine = indexer::Machine::detect(memory, vram, server::vram_free_gb());
     let file = model.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let bytes = std::fs::metadata(&model).map(|m| m.len()).unwrap_or(0);
     let before = indexer::Record::load();
@@ -127,14 +127,20 @@ fn index_and_start(host: &Host, model: std::path::PathBuf) {
         plan.context = smaller;
         record.0["context"] = smaller.into();
     };
-    // Measure once per machine, model and context; otherwise keep what was measured before.
-    let same = known == Some(plan.context) && before.0.get("measured").is_some_and(|m| m.get("warm").is_some());   // 0.1.0 measured cold
-    if same { record = before; }
-    else {
-        let key = host.server.lock().unwrap().key.clone();
-        if let Some((read, write)) = indexer::measure(port, &key) { record.set_measured(read, write); }
-        record.save();
+    // Measure once per machine, model and context, and keep that. A speed measured cold (0.1.0)
+    // or on a busy GPU isn't typical, so it's measured again. The reasons are always today's plan.
+    let prev = before.0.get("measured")
+        .filter(|m| m.get("warm").is_some() && m.get("busy").and_then(|b| b.as_bool()) != Some(true))
+        .filter(|_| known == Some(plan.context))
+        .and_then(|m| Some((m.get("promptPerSecond")?.as_f64()?, m.get("writePerSecond")?.as_f64()?)));
+    match prev {
+        Some((read, write)) => record.set_measured(read, write, false),
+        None => {
+            let key = host.server.lock().unwrap().key.clone();
+            if let Some((read, write)) = indexer::measure(port, &key) { record.set_measured(read, write, plan.busy); }
+        }
     }
+    record.save();
     *MACHINE.lock().unwrap() = record.0;
 }
 
@@ -324,7 +330,7 @@ async fn swper(app: AppHandle, host: State<'_, Host>, op: String, args: Option<V
         }
         "reportStartup" => {
             let machine = MACHINE.lock().unwrap().get("machine").cloned().unwrap_or_else(|| {
-                let sv = host.server.lock().unwrap(); indexer::Machine::detect(sv.hardware.memory_gb, sv.hardware.vram_gb).to_json() });
+                let sv = host.server.lock().unwrap(); indexer::Machine::detect(sv.hardware.memory_gb, sv.hardware.vram_gb, server::vram_free_gb()).to_json() });
             let (path, title, body) = report::startup(s(&a, "message").unwrap_or(""), s(&a, "detail").unwrap_or(""), &machine)?;
             let opened = match report::issues_url() { Some(base) => open_in_browser(&report::issue_link(&base, &title, &body)).is_ok(), None => false };
             Ok(json!({"path": report::redact(&path), "opened": opened}))

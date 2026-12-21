@@ -486,7 +486,9 @@
     if (hint && m && m.model) {
       const quant = (String(m.model).match(/-(I?Q\d\w*)\.gguf$/) || [])[1];
       const speed = m.measured && m.measured.writePerSecond ? `${Math.round(m.measured.writePerSecond)} tok/s` : '';
-      hint.textContent = [quant, m.context ? `${Math.round(m.context / 1024)}K` : '', speed].filter(Boolean).join(' · ') || 'this computer';
+      // Other programs hold much of the GPU's memory: say so where it's seen, not only on hover.
+      hint.textContent = m.gpuBusy ? 'GPU busy · slower' : [quant, m.context ? `${Math.round(m.context / 1024)}K` : '', speed].filter(Boolean).join(' · ') || 'this computer';
+      hint.classList.toggle('warn', !!m.gpuBusy);
       hint.title = ['How swper set itself up for this computer:', ...(m.reasons || [])].join('\n');
     }
   }

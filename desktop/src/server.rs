@@ -33,17 +33,30 @@ fn memory_bytes() -> u64 {
     0
 }
 
-/// A dedicated NVIDIA GPU's memory in GB (the largest one), read with nvidia-smi; 0 if none.
-/// Other GPUs report 0 and get the model for PCs without a big enough GPU.
-fn vram_gb() -> u64 {
-    if cfg!(target_os = "macos") { return 0; }
+/// The largest NVIDIA GPU's memory as (total, free) in GiB, read with nvidia-smi; None if there's
+/// no such GPU. Other GPUs report none and get the model for PCs without a big enough GPU.
+fn nvidia_memory() -> Option<(f64, f64)> {
+    if cfg!(target_os = "macos") { return None; }
     let mut cmd = Command::new("nvidia-smi");
-    cmd.args(["--query-gpu=memory.total", "--format=csv,noheader,nounits"]).stdin(Stdio::null()).stderr(Stdio::null());
+    cmd.args(["--query-gpu=memory.total,memory.free", "--format=csv,noheader,nounits"]).stdin(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
     { use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); }
-    let Ok(out) = cmd.output() else { return 0 };
-    let mib = String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.trim().parse::<u64>().ok()).max().unwrap_or(0);
-    ((mib as f64) / 1024.0).round() as u64
+    let out = cmd.output().ok()?;
+    String::from_utf8_lossy(&out.stdout).lines()
+        .filter_map(|l| { let mut f = l.split(',').map(|x| x.trim().parse::<f64>()); Some((f.next()?.ok()?, f.next()?.ok()?)) })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(t, f)| (t / 1024.0, f / 1024.0))
+}
+
+/// Graphics memory in whole GB, which picks the model: the card's size, not what's free now,
+/// since what other programs hold changes.
+fn vram_gb() -> u64 { nvidia_memory().map_or(0, |(t, _)| t.round() as u64) }
+
+/// Graphics memory free right now, in GB, read at each start: a game or another AI app may hold
+/// some of it. None when there's no NVIDIA GPU.
+pub fn vram_free_gb() -> Option<f64> {
+    if let Some(f) = std::env::var("SWPER_TEST_VRAM_FREE_GB").ok().and_then(|v| v.parse().ok()) { return Some(f); }
+    nvidia_memory().map(|(_, f)| f)
 }
 
 /// Tokens of context for this machine. On a Mac the model and its context share memory; on a
