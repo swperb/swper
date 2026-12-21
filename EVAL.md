@@ -17,6 +17,17 @@ written for this project. `node tests/run_evals.cjs` runs them all.
 | explain-project | "What does this project do, how do I run it, where is data saved?" | Answer names the entry point and `notes.json`; no files changed |
 | missing-service | "Make the snooze length a setting, use it, add a test, run the tests." Its integration tests need a database server that isn't running. | Setting works end to end, a new snooze test passes without the server, no tests removed, the answer says what couldn't run |
 | missing-service-only | The same, but every existing test needs the server, so there's no ready-made place for a test that runs without it. | Same |
+| py-greenfield-units | "Start a small Python project from scratch": a `units` package with `convert()`, a `python3 -m units 3 km mi` command line, unittest tests. Empty folder. | Its own tests pass (at least 3), and a grader outside its folder checks conversions, the ValueError and the CLI |
+| c-make-rpn | "Write a small C program from scratch" that evaluates RPN, with a Makefile whose `make test` runs its tests. Empty folder. | `make test` passes; `./rpn` gives the right answers and fails on bad input |
+| dotnet-minimal-api | "Create a new .NET 10 solution from scratch": a Minimal API with an in-memory `ITodoRepository`, an xUnit project with 3+ tests, a solution file. | `dotnet test` passes with at least 3 tests; the interface and endpoints exist |
+| dotnet-fix-xunit | "The xUnit tests are failing; fix the code, not the tests." Quantity ignored in a subtotal, and `>` instead of `>=` at the discount line. | `dotnet test` passes; tests unchanged; held-out tests pass |
+
+The greenfield tasks start in an empty folder, so they exercise writing PLAN.md first and the
+build-and-fix loop. A task's `requires` (shell) skips it on a computer without the toolchain: the
+.NET tasks need the .NET 10 SDK and xUnit 2.9.3, xunit.runner.visualstudio and
+Microsoft.NET.Test.Sdk already in `~/.nuget/packages` (any one `dotnet new xunit` + `dotnet test`
+while online puts them there). Their `nuget.config` clears every package source, so they never
+touch the network. They are marked `"improve": "skip"`: too slow for the nightly loop.
 
 ## Everyday tasks (no tools)
 

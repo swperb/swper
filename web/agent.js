@@ -248,7 +248,7 @@
 
   // ---------- project memory: decisions and lessons ----------
   const DECISIONS_PATH = '.swper/decisions.md', LESSONS_PATH = '.swper/lessons.md';
-  const CHECK_CMD = /\b(test|tests|check|build|make|swiftc|xcodebuild|pytest|unittest|cargo|go (vet|build)|npm (run|test)|node --check|tsc|lint)\b/;
+  const CHECK_CMD = /\b(test|tests|check|build|make|swiftc|xcodebuild|pytest|unittest|cargo|go (vet|build)|npm (run|test)|node --check|tsc|lint|ctest|ninja|gradlew|mvn|gfortran|compile|verify)\b/;
   const LESSON_STEPS = 15, LESSON_ERRORS = 3;   // a task this long, or with this many failed steps, is "hard"
   function oneLine(x) { return String(x == null ? '' : x).replace(/\s+/g, ' ').trim(); }
   // The last items that fit in max characters, oldest first.
@@ -438,7 +438,9 @@
       `4. Check your work: run the tests or the program. If it fails, read the output, fix, and run again.\n` +
       `   Some failures are not your code: this computer may lack a server, database, Docker, network access or a tool the project expects. Then don't retry the same thing and don't try to install or start it. Write your new test so it doesn't need the missing thing (test the logic directly, like the tests that already run here), run the tests that can run, and tell the user which ones couldn't run and why.\n` +
       `5. Before you finish, match the project's own conventions (change notes, docs or specs that describe the behavior you changed). When finished, reply with a short summary: what was wrong, what you changed (file names), and how you checked it. If something still fails or you are unsure, say so.\n` +
-      `Only touch files needed for the task. Do not delete files or run destructive commands unless the user asked.`;
+      `Only touch files needed for the task. Do not delete files or run destructive commands unless the user asked.` +
+      (o.checks && o.checks.length ? `\nThis project's own checks (they run without asking; use them to check your work): ${o.checks.slice(0, 5).map(c => '`' + c + '`').join(', ')}.` : '') +
+      (o.planFirst ? '\n' + PLAN_FIRST : '');
   }
 
   function modelError(msg) { const e = new Error('The model failed: ' + msg); e.modelFailed = true; return e; }
@@ -465,6 +467,236 @@
 
   // Output that means "this computer is missing something", not "your code is wrong".
   const ENV_GAP_RE = /connection refused|ECONNREFUSED|could not connect to (the )?(server|database)|Cannot connect to the Docker daemon|\bdocker\b.*(not found|not running|misconfigured|unavailable)|command not found: docker|docker: command not found|Network is unreachable|Name or service not known|nodename nor servname|getaddrinfo|Temporary failure in name resolution/i;
+
+  // ---------- the project's own checks: found, not configured ----------
+  // swper checks its work with the commands the project already declares (a Makefile's test
+  // target, package.json scripts, a .csproj, Package.swift, fpm.toml, CMakeLists.txt...), so it
+  // works for any language without a list per language in the prompt. A command runs without
+  // asking only if it is exactly one of these (plus a few harmless flags or a test to pick, for
+  // the tools that take them). Everything else asks as before.
+  //
+  // Each check: { cmd, from: the file that declares it, args: 'none' | 'select',
+  //               script: true when that file is itself shell text (make, npm scripts, .swper-commands) }
+  const CHECK_FILES = /(^|\/)(Makefile|makefile|GNUmakefile|CMakeLists\.txt|meson\.build|build\.ninja|package\.json|Cargo\.toml|go\.mod|Package\.swift|fpm\.toml|pyproject\.toml|setup\.py|setup\.cfg|pytest\.ini|tox\.ini|conftest\.py|pom\.xml|build\.gradle(\.kts)?|gradlew|\.swper-commands|[^/]+\.(sln|slnx|csproj|fsproj|vbproj)|[^/]+\.xcodeproj\/?|[^/]+\.xcworkspace\/?)$/;
+  const SHELL_META = /[;&|<>$`\\\n\r(){}!*?~"'#]/;
+  const NPM_SCRIPT = /^(build|test|tests|lint|check|typecheck|type-check|compile|verify)(:[\w-]+)?$/;
+  const MAKE_TARGET = /^(test|tests|check|build|all|lint|unit|unittest|verify)$/;
+
+  // files: project paths (relative, "/" separators; folders may end with "/").
+  // read(path) -> text, or null when missing. list(path) -> names in a folder (optional).
+  async function projectChecks(files, read, list) {
+    const out = [], add = (cmd, from, o = {}) => { if (!out.some(c => c.cmd === cmd)) out.push({ cmd, from, args: o.args || 'none', script: !!o.script, pick: o.pick || [] }); };
+    const top = [...new Set(files.flatMap(f => { const p = f.replace(/\/$/, '').split('/'); return p.map((_, i) => p.slice(0, i + 1).join('/')); }))].filter(f => f !== '.git' && !f.startsWith('.git/'));
+    const has = f => top.includes(f);
+    const any = re => top.filter(f => re.test(f));
+    const get = async f => { try { const t = await read(f); return t == null ? null : String(t); } catch (_) { return null; } };
+    // Declared by the project itself, one per line. Only plain commands: no chaining or redirects.
+    if (has('.swper-commands')) for (const l of String(await get('.swper-commands') || '').split('\n')) {
+      const c = l.replace(/#.*/, '').trim().replace(/\s+/g, ' ');
+      if (c && !SHELL_META.test(c) && out.length < 40) add(c, '.swper-commands', { script: true });
+    }
+    for (const mk of ['Makefile', 'makefile', 'GNUmakefile']) if (has(mk)) {
+      const text = String(await get(mk) || '');
+      add('make', mk, { script: true });
+      for (const m of text.matchAll(/^([A-Za-z][\w.-]*)\s*:(?!=)/gm)) if (MAKE_TARGET.test(m[1])) add('make ' + m[1], mk, { script: true });
+      break;
+    }
+    if (has('CMakeLists.txt')) { add('cmake -S . -B build', 'CMakeLists.txt'); add('cmake --build build', 'CMakeLists.txt'); add('ctest --test-dir build', 'CMakeLists.txt', { args: 'select' }); }
+    if (has('meson.build')) { add('meson setup build', 'meson.build'); add('meson compile -C build', 'meson.build'); add('meson test -C build', 'meson.build', { args: 'select' }); }
+    if (has('build.ninja')) add('ninja', 'build.ninja', { script: true });
+    if (has('package.json')) {
+      let pkg = {}; try { pkg = JSON.parse(await get('package.json') || '{}'); } catch (_) {}
+      const pm = has('pnpm-lock.yaml') ? 'pnpm' : has('yarn.lock') ? 'yarn' : has('bun.lockb') || has('bun.lock') ? 'bun' : 'npm';
+      for (const s of Object.keys((pkg && pkg.scripts) || {})) if (NPM_SCRIPT.test(s)) {
+        if (s === 'test' && pm !== 'bun') add(pm + ' test', 'package.json', { script: true });
+        add(`${pm} run ${s}`, 'package.json', { script: true });
+        if (pm === 'yarn' || pm === 'pnpm') add(`${pm} ${s}`, 'package.json', { script: true });
+      }
+    }
+    if (has('tsconfig.json')) add('tsc --noEmit', 'tsconfig.json');
+    if (any(/\.(m?js|cjs)$/).length) add('node --check', 'JavaScript files', { args: 'select' });
+    if (has('Cargo.toml')) for (const s of ['build', 'test', 'check', 'clippy']) add('cargo ' + s, 'Cargo.toml', { args: s === 'clippy' ? 'none' : 'select' });
+    if (has('go.mod')) for (const s of ['build', 'test', 'vet']) { add(`go ${s} ./...`, 'go.mod'); add('go ' + s, 'go.mod', { args: 'select' }); }
+    if (has('Package.swift')) { add('swift build', 'Package.swift'); add('swift test', 'Package.swift', { args: 'select' }); }
+    const xc = any(/\.(xcodeproj|xcworkspace)$/);
+    if (xc.length) {
+      let schemes = [];
+      for (const p of xc) if (list) { try { schemes.push(...(await list(p + '/xcshareddata/xcschemes')).filter(n => /\.xcscheme$/.test(n)).map(n => n.replace(/\.xcscheme$/, ''))); } catch (_) {} }
+      schemes = schemes.filter(s => /^[\w .+-]{1,60}$/.test(s)).slice(0, 4);
+      if (!schemes.length) { add('xcodebuild build', xc[0]); add('xcodebuild test', xc[0]); }
+      for (const s of schemes) { const q = /\s/.test(s) ? `'${s}'` : s; add(`xcodebuild -scheme ${q} build`, xc[0]); add(`xcodebuild -scheme ${q} test`, xc[0]); }
+    }
+    if (has('fpm.toml')) { add('fpm build', 'fpm.toml'); add('fpm test', 'fpm.toml', { args: 'select' }); }
+    if (has('gradlew')) for (const s of ['build', 'test', 'check']) add('./gradlew ' + s, 'gradlew', { script: true });
+    else if (any(/(^|\/)build\.gradle(\.kts)?$/).length) for (const s of ['build', 'test', 'check']) add('gradle ' + s, 'build.gradle');
+    if (has('pom.xml')) for (const s of ['compile', 'test', 'verify']) add('mvn ' + s, 'pom.xml');
+    const dn = any(/\.(sln|slnx|csproj|fsproj|vbproj)$/);
+    if (dn.length) {
+      add('dotnet build', dn[0], { args: 'select' }); add('dotnet test', dn[0], { args: 'select' }); add('dotnet list package', dn[0]);
+      // restore fetches packages from the internet. It runs without asking only when every project
+      // is already restored (obj/project.assets.json), so it has nothing to download.
+      const projs = dn.filter(f => !/\.slnx?$/.test(f));
+      let restored = projs.length > 0 && !!list;
+      for (const p of projs) {
+        const dir = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '.';
+        let names = []; try { names = await list((dir === '.' ? '' : dir + '/') + 'obj'); } catch (_) {}
+        if (!names.includes('project.assets.json')) { restored = false; break; }
+      }
+      if (restored) add('dotnet restore', dn[0]);
+    }
+    const py = any(/\.py$/);
+    if (py.length || has('pyproject.toml') || has('setup.py')) {
+      const cfg = [await get('pyproject.toml'), await get('setup.cfg'), await get('tox.ini')].join('\n');
+      const pytest = has('pytest.ini') || has('conftest.py') || /pytest/.test(cfg) || py.some(f => /(^|\/)conftest\.py$/.test(f));
+      for (const exe of ['python3', 'python']) {
+        if (pytest) add(exe + ' -m pytest', 'pytest settings', { args: 'select' });
+        add(exe + ' -m unittest', 'Python files', { args: 'select', pick: ['-s', '-p', '-t'] });   // discover -s tests -p test_x.py
+      }
+      if (pytest) add('pytest', 'pytest settings', { args: 'select' });
+    }
+    return out;
+  }
+
+  // Flags that only change how much a check prints or which tests it picks; safe on any tool.
+  const QUIET_FLAGS = new Set(['-q', '-qq', '-v', '-vv', '-vvv', '--quiet', '--verbose', '-x', '--exitfirst', '--nologo', '--no-restore', '--no-build',
+    '--release', '--lib', '--bins', '--tests', '--all-targets', '--workspace', '--no-fail-fast', '-race', '-short', '-failfast', '-count=1',
+    '--no-color', '--color=never', '--offline', '--locked', '--frozen', '--parallel', '--output-on-failure', '--silent', 'discover', '--tb=short', '--tb=line', '--tb=no', '-rA', '-ra']);
+  // Flags that pick tests, followed by a plain value.
+  const PICK_FLAGS = new Set(['--filter', '-k', '-run', '--test', '-R', '-m', '--configuration', '-c', '-t', '--target']);
+  const PLAIN = /^(\.\/)?[A-Za-z0-9_][A-Za-z0-9_.\/:,+@%=-]*$/;
+  // Is cmd one of the project's checks? Returns that check, or null. Strict: no chaining, pipes,
+  // redirects, substitutions, quotes (except in the check itself), "--", absolute or parent paths.
+  function matchCheck(cmd, checks) {
+    const c = String(cmd || '').trim().replace(/[ \t]+/g, ' ');
+    if (!c || /[\n\r]/.test(c)) return null;
+    for (const k of checks || []) {
+      if (c === k.cmd) return k;
+      if (k.args !== 'select' || !c.startsWith(k.cmd + ' ')) continue;
+      const rest = c.slice(k.cmd.length + 1);
+      if (SHELL_META.test(rest)) continue;
+      const toks = rest.split(' ');
+      let ok = true;
+      for (let i = 0; i < toks.length && ok; i++) {
+        const t = toks[i];
+        if (t === '--' || /(^|\/)\.\.(\/|$)/.test(t) || /^[\/~]/.test(t)) ok = false;
+        else if (QUIET_FLAGS.has(t)) continue;
+        else if (/^-/.test(t)) {
+          const [f, v] = t.includes('=') ? [t.slice(0, t.indexOf('=')), t.slice(t.indexOf('=') + 1)] : [t, null];
+          if (!PICK_FLAGS.has(f) && !k.pick.includes(f)) ok = false;
+          else if (v != null) ok = PLAIN.test(v) && !/^[\/~]/.test(v);
+          else { const n = toks[++i]; ok = n != null && PLAIN.test(n) && !/^-/.test(n); }
+          if (ok && (f === '-c' || f === '--configuration') && !/^(Debug|Release)$/.test(v != null ? v : toks[i])) ok = false;
+        }
+        else ok = PLAIN.test(t) && !t.includes('=');
+      }
+      if (ok) return k;
+    }
+    return null;
+  }
+  // Can cmd run without asking? Only a project check whose definition swper didn't write in this
+  // chat: a Makefile or npm script swper just wrote is new shell code, so its first run asks.
+  function autoRunCheck(cmd, checks, wrote) {
+    const k = matchCheck(cmd, checks);
+    if (!k) return null;
+    if (k.script && wrote && wrote.has(k.from)) return null;
+    return k;
+  }
+
+  // Build or test? For the status line ("Checking the build", "Running the tests").
+  function checkKind(cmd) {
+    const c = String(cmd || '');
+    if (/^\s*(mkdir|rm|cd|ls|cp|mv|cat|echo|touch|git|open|find|grep)\b/.test(c)) return null;
+    if (/\b(test|tests|pytest|unittest|jest|vitest|mocha|ctest|spec|xctest)\b/.test(c)) return 'test';
+    if (/\b(build|check|compile|vet|clippy|lint|verify|typecheck|make|ninja|tsc|xcodebuild|cmake|meson|swiftc|gfortran|gcc|clang|javac|--check)\b/.test(c) || /^\s*make\s*$/.test(c)) return 'build';
+    return null;
+  }
+
+  // How many tests ran, from the common test runners' summary lines. null when it can't tell.
+  function testSummary(output) {
+    const s = String(output || '').replace(/\x1b\[[0-9;]*m/g, '');
+    let m, passed = null, failed = 0, total = null;
+    const num = x => parseInt(x, 10) || 0;
+    if ((m = s.match(/Failed:\s*(\d+),\s*Passed:\s*(\d+),\s*Skipped:\s*(\d+),\s*Total:\s*(\d+)/))) { failed = num(m[1]); passed = num(m[2]); total = num(m[4]); }   // dotnet test
+    else if ((m = s.match(/total:\s*(\d+)[\s\S]{0,40}?failed:\s*(\d+)[\s\S]{0,40}?succeeded:\s*(\d+)/i))) { total = num(m[1]); failed = num(m[2]); passed = num(m[3]); }   // dotnet test (new)
+    else if ((m = s.match(/Tests:\s+(?:(\d+) failed, )?(?:\d+ skipped, )?(?:(\d+) passed, )?(\d+) total/))) { failed = num(m[1]); passed = num(m[2]); total = num(m[3]); }   // jest
+    else if ((m = [...s.matchAll(/test result: \w+\. (\d+) passed; (\d+) failed/g)]).length) { passed = 0; for (const x of m) { passed += num(x[1]); failed += num(x[2]); } total = passed + failed; }   // cargo
+    else if ((m = s.match(/=+ (?:(\d+) failed, )?(\d+) passed|=+ (\d+) failed/))) { failed = num(m[1] || m[3]); passed = num(m[2]); total = passed + failed; }   // pytest
+    else if ((m = s.match(/Ran (\d+) tests? in [\d.]+s\s+(OK|FAILED(?: \((?:failures|errors)=(\d+)(?:, (?:errors|failures)=(\d+))?)?)/))) { total = num(m[1]); failed = num(m[3]) + num(m[4]); passed = total - failed; }   // unittest
+    else if ((m = s.match(/Executed (\d+) tests?, with (\d+) failures?/))) { total = num(m[1]); failed = num(m[2]); passed = total - failed; }   // XCTest
+    else if ((m = s.match(/Test run with (\d+) tests? (passed|failed)/))) { total = num(m[1]); failed = m[2] === 'failed' ? null : 0; passed = failed === 0 ? total : null; }   // swift-testing
+    else if ((m = s.match(/(\d+)% tests passed, (\d+) tests failed out of (\d+)/))) { failed = num(m[2]); total = num(m[3]); passed = total - failed; }   // ctest
+    else return null;
+    return { passed, failed, total };
+  }
+
+  // The lines of a failed build or test run that matter: compiler errors with file:line, failed
+  // tests with their assertion, de-duplicated and capped. Generic on purpose: these shapes cover
+  // C#, Rust, TypeScript, Python, Go, Swift, C/C++, Fortran, Java and most others. Falls back to
+  // the last lines that look relevant. Returns { lines, found } (found: recognized errors).
+  const ERR_LINE = [
+    /^\s*[^\s:(][^:(]*?(\(\d+(,\d+)?\)|:\d+(:\d+)?):?\s*-?\s*(fatal )?error\b/i,        // file:line: error / file(line,col): error (gcc, clang, swift, C#, tsc)
+    /\b(error|warning as error) ?\[?[A-Z]{1,4}\d{2,5}\]?:/,                            // error CS1002: / error TS2322: / error[E0308]: / error NU1102:
+    /^error(\[\w+\])?:/, /^\s*-->\s+\S+:\d+/,                                          // rustc and its location
+    /^\s*(\.\/)?[\w\/.-]+\.\w{1,6}:\d+:\d+: (?!(warning|note|remark|info)\b)\S/,              // file:line:col: message (go, many compilers)
+    /^(Error|FATAL|Fatal error|fatal error):/,                                         // gfortran, generic
+    /^(FAILED|ERROR)\s+\S+/, /^(FAIL|ERROR): \w/, /^E\s{2,}\S/, /^\S+\.py:\d+: \w*(Error|Exception)\b/,   // pytest, unittest
+    /^\s*Failed [\w.`<>,\[\]()-]+(\s\[[^\]]*\])?\s*$/, /^\s*Assert\.\w+\(\) Failure/, /^\s*(Expected|Actual|Received):\s/, /^\s*Error Message:\s*$/,   // xunit, NUnit, jest
+    /^\s*● /, /^\s*--- FAIL: /, /^FAIL\s+\S+/, /^\s+\w+_test\.go:\d+: /,                   // jest, go test
+    /^---- \S+ stdout ----/, /panicked at/, /^\s*(left|right)( value)?:/, /assertion .*failed/i,   // cargo test
+    /Test Case .* failed/, /: error: -\[/, /recorded an issue/, /XCTAssert\w* failed/,   // XCTest, swift-testing
+    /^\s*\w*(Error|Exception)(: |$)/, /^\s*AssertionError\b/, /\bundefined reference to\b/, /^make(\[\d+\])?: \*\*\*/,
+    /^\s*(Failed!|Build FAILED\.|\d+ Error\(s\)$|Tests?:\s+\d+ failed|test result: FAILED)/,   // summaries
+  ];
+  function errorLines(output, max = 30, maxChars = 3500) {
+    const raw = String(output || '').replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/);
+    const keep = new Set();
+    for (let i = 0; i < raw.length; i++) {
+      const l = raw[i];
+      if (!l.trim() || l.length > 600 || !ERR_LINE.some(re => re.test(l))) continue;
+      keep.add(i);
+      // gfortran prints "file:line:col:", the code, a caret, then "Error: ...": keep that context.
+      if (/^(Error|Fatal Error):/.test(l)) for (let j = i - 1; j >= Math.max(0, i - 5); j--) { if (raw[j].trim()) keep.add(j); if (/^\S+:\d+(:\d+)?:\s*$/.test(raw[j])) break; }
+      // rustc: the error, then "--> file:line"; xunit: "Error Message:" then the message; also its first "in file:line".
+      if (/^error(\[\w+\])?:/.test(l) && raw[i + 1] && /-->/.test(raw[i + 1])) keep.add(i + 1);
+      if (/^\s*Error Message:\s*$/.test(l)) { for (let j = i + 1; j < Math.min(raw.length, i + 4) && !/Stack Trace:/.test(raw[j]); j++) if (raw[j].trim()) keep.add(j);
+        for (let j = i + 1; j < Math.min(raw.length, i + 30); j++) if (/ in \S+:line \d+/.test(raw[j])) { keep.add(j); break; } }
+    }
+    const found = keep.size > 0;
+    let idx = [...keep].sort((a, b) => a - b);
+    if (!found) {
+      const rel = raw.map((l, i) => i).filter(i => raw[i].trim() && /error|fail|assert|exception|expected|panic|not found|undefined|cannot|invalid/i.test(raw[i]));
+      idx = (rel.length ? rel : raw.map((l, i) => i).filter(i => raw[i].trim())).slice(-15);
+    }
+    const seen = new Set(), lines = [];
+    let chars = 0, dropped = 0;
+    for (const i of idx) {
+      // The same error printed twice (MSBuild repeats them in its summary), with a project path or timing added.
+      const l = raw[i].replace(/\s+\[[^\]]*\.(cs|fs|vb)proj(::[^\]]*)?\]\s*$/, '').replace(/\s+\[\d+(\.\d+)? ?m?s\]\s*$/, '').replace(/\s+$/, '');
+      const k = l.trim();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      if (lines.length >= max || chars + l.length > maxChars) { dropped++; continue; }
+      lines.push(l.length > 300 ? l.slice(0, 300) + '…' : l); chars += l.length + 1;
+    }
+    if (dropped) lines.push(`... and ${dropped} more lines like these`);
+    return { lines, found };
+  }
+  const REPAIR_ROUNDS = 5;   // fix-and-recheck rounds after a failed check, before swper stops and reports
+
+  // New work across several files ("build a CLI tool from scratch", or any build request in an
+  // empty folder): write a short PLAN.md before the code. Only then is the extra instruction in the prompt.
+  const GREENFIELD_CUE = /\b(scaffold|greenfield|from scratch|bootstrap|new (project|app|application|service|api|solution|library|package|module|tool|cli|program|game|website|site|backend|server))\b/i;
+  const BUILD_CUE = /\b(build|create|implement|make|write|set up|start|develop)\b[^.?!\n]*\b(app|application|project|service|api|solution|library|package|module|tool|cli|program|game|website|site|backend|frontend|server|system|engine|simulator|parser|compiler|calculator|tracker)\b/i;
+  const PLAN_FIRST =
+    `This is new work across several files, so plan before you write code. First write PLAN.md in the project folder, at most 40 lines: the projects or folders and the files in each; the libraries or packages you need (prefer ones already installed: this computer may be offline); the main types and functions with their signatures; and the tests you will write and what each checks. ` +
+    `Then build it one file at a time, following the plan, and run the build and the tests as soon as there is something to check. Update PLAN.md if the plan changes.`;
+  const DOC_PATH = /(^|\/)(PLAN|README|NOTES|CHANGELOG)(\.md|\.txt)?$|\.(md|txt)$|^\.swper\//i;
+  function wantsPlan(text, files) {
+    const t = String(text || '');
+    if (files.some(f => /(^|\/)PLAN\.md$/i.test(f))) return false;
+    const real = files.filter(f => !/(^|\/)\.|\/$/.test(f) && !DOC_PATH.test(f));
+    return GREENFIELD_CUE.test(t) || (BUILD_CUE.test(t) && real.length <= 3);
+  }
 
   // Function definitions in common languages: name and parameter text. Used to notice when an
   // edit changes what a function takes, so the callers can be shown (a compiler would do this
@@ -525,6 +757,10 @@
       this.selfSource = false;     // the project is swper's own source (loadMemory)
       this.memory = '';            // the project's decisions and lessons (.swper/), read at each task
       this.inbox = [];             // messages the person sent while swper was working (queue)
+      this.checks = [];            // the project's own build and test commands (projectChecks)
+      this.checksStale = true;     // a build file changed: look for the checks again before the next command
+      this.checksShown = '';       // the check named to the app ("swper will check its work with ...")
+      this.wrote = new Set();      // files swper wrote in this chat: their scripts ask before their first run
     }
 
     // Messages sent while swper works wait here and join the conversation at its next step, as
@@ -618,12 +854,21 @@
         this.projectsOn = true;
         this.refreshSystem();
       }
-      if (this.mode === 'coder' && this.tools) { await this.loadMemory(); this.refreshSystem(); }
+      this.planFirst = false; this.planRefused = false; this.repairStop = false;
+      if (this.mode === 'coder' && this.tools) {
+        await this.loadMemory();
+        const files = await this.projectFiles();
+        await this.findChecks(files);
+        this.planFirst = wantsPlan(userText, files);
+        this.refreshSystem();
+      }
       this.messages.push({ role: 'user', content: userText });
       const taskStart = this.messages.length - 1;
       let planNudged = false;
       // The last test or build command run in this turn, and files changed since it ran.
       let lastCheck = null, changedSince = new Set(), checkNudged = false;
+      // Self-healing: a failed check, then edits, then the check again is one repair round.
+      let failing = false, editedSinceFail = false, rounds = 0;
       for (let step = 0; step < this.maxSteps; step++) {
         if (step > 0) this.deliver();
         this.emit({ type: 'turn_start', step });
@@ -674,11 +919,24 @@
         }
         for (const c of r.toolCalls) {
           if (signal && signal.aborted) throw new Error('stopped');
-          const out = await this.runTool(c);
-          this.messages.push({ role: 'tool', tool_call_id: c.id, content: clip(out) });
+          this.lastRun = null;
+          let out = await this.runTool(c);
           let a = {}; try { a = c.args ? JSON.parse(c.args) : {}; } catch (_) {}
-          if (c.name === 'run_command' && CHECK_CMD.test(String(a.command || ''))) { lastCheck = String(a.command).slice(0, 200); changedSince.clear(); }
-          else if ((c.name === 'edit_file' || c.name === 'write_file') && a.path) changedSince.add(String(a.path));
+          if (c.name === 'run_command' && this.lastRun && this.lastRun.check) {
+            lastCheck = String(a.command).slice(0, 200); changedSince.clear();
+            if (this.lastRun.ok) { failing = false; rounds = 0; }
+            else {
+              if (failing && editedSinceFail) rounds++;
+              failing = true; editedSinceFail = false;
+              if (rounds >= REPAIR_ROUNDS && !this.repairStop) {
+                this.repairStop = true;
+                out += `\n\n[swper note: ${rounds} rounds of fixes and the check still fails. Stop changing files now. Tell the person plainly what still fails (the errors above), what you tried, and what you think is left to do.]`;
+                this.emit({ type: 'notice', text: `${rounds} rounds of fixes didn't make the check pass, so swper stopped to tell you what's left.` });
+              }
+            }
+          }
+          else if ((c.name === 'edit_file' || c.name === 'write_file') && a.path) { changedSince.add(String(a.path)); if (failing) editedSinceFail = true; }
+          this.messages.push({ role: 'tool', tool_call_id: c.id, content: clip(out) });
         }
         this.compact();
       }
@@ -711,6 +969,13 @@
           const what = call.name === 'run_command' ? String(args.command || '') : `${call.name === 'edit_file' ? 'edit' : 'write'} ${args.path}`;
           const yes = await this.approve(what, { untrusted: true, kind: call.name });
           if (yes !== true) throw new Error('The person did not allow this. It came after reading their own files or mail, so it needs their OK.');
+        }
+        if ((call.name === 'edit_file' || call.name === 'write_file') && this.repairStop)
+          throw new Error(`${REPAIR_ROUNDS} rounds of fixes didn't make the check pass. Don't change more files; tell the person plainly what still fails and what is left.`);
+        // Plan first: the first code file written before PLAN.md is sent back once with a reminder.
+        if (call.name === 'write_file' && this.planFirst && !this.planRefused && !DOC_PATH.test(String(args.path || ''))) {
+          this.planRefused = true;
+          throw new Error('Not written yet: first write PLAN.md (the files, packages, main types and functions, and the tests), then write this file.');
         }
         if (PERSONAL_NAMES.has(call.name)) {
           this.lastFiles = null;
@@ -790,6 +1055,7 @@
               else throw new Error('old_text was not found in the file. Read the file again and copy the exact text (without line numbers).');
             } else throw new Error(`old_text appears ${count} times. Include more surrounding lines so it is unique.`);
             await t.write(args.path, updated);
+            this.wroteFile(args.path);
             extra = { before: text, after: updated };
             result = `Edited ${args.path}.`;
             result += await this.callerNote(oldT, String(args.new_text));
@@ -799,18 +1065,36 @@
             let before = null;
             try { before = await t.read(args.path); } catch (_) {}
             const note = await t.write(args.path, String(args.content));
+            this.wroteFile(args.path);
+            if (/(^|\/)PLAN\.md$/i.test(String(args.path))) this.planRefused = true;
             extra = { before, after: String(args.content) };
             result = `Wrote ${args.path} (${note}).`;
             break;
           }
           case 'run_command': {
             const cmd = String(args.command || '');
-            const okToRun = this.untrusted ? true : await this.approve(cmd);   // already asked above
+            // The project's own build and test commands run without asking (autoRunCheck).
+            if (this.checksStale) await this.findChecks();
+            const own = autoRunCheck(cmd, this.checks, this.wrote);
+            const okToRun = this.untrusted ? true : await this.approve(cmd, own ? { check: true, from: own.from } : {});   // already asked above
             if (okToRun !== true) { ok = false; result = typeof okToRun === 'string' ? okToRun : 'The user declined to run this command. Ask them or try another way.'; break; }
             const timeout = Math.min(600, Math.max(1, args.timeout_seconds || 120));
             const r = await t.run(cmd, timeout);
             ok = r.code === 0;
-            result = `exit code: ${r.code}${r.timedOut ? ' (timed out)' : ''}\n${r.output || '(no output)'}`;
+            const isCheck = !!own || CHECK_CMD.test(cmd);
+            const kind = isCheck ? (checkKind(cmd) || 'build') : null;
+            const output = String(r.output || '');
+            this.lastRun = { ok, check: isCheck };
+            if (isCheck) {
+              const sum = kind === 'test' ? testSummary(output) : null;
+              const err = ok ? null : errorLines(output);
+              extra = { check: { kind, ok, ...(sum || {}), errors: err && err.found ? err.lines.filter(l => /error/i.test(l)).length : 0 }, full: output };
+              // A failed check: only the lines that matter, not the whole log (small models drown in it).
+              if (err && output.length > 1500) {
+                result = `exit code: ${r.code}${r.timedOut ? ' (timed out)' : ''}\n[swper: ${err.found ? 'the errors and failed tests' : 'the last relevant lines'} from ${output.split('\n').length} lines of output]\n${err.lines.join('\n')}`;
+              }
+            }
+            if (!result) result = `exit code: ${r.code}${r.timedOut ? ' (timed out)' : ''}\n${output || '(no output)'}`;
             // Stuck? The same failure over and over means it is time to stop and tell the user.
             if (ENV_GAP_RE.test(String(r.output)) && !this.envHinted) {
               this.envHinted = true;
@@ -897,6 +1181,32 @@
       throw new Error('unknown tool');
     }
 
+    // The project's files, three levels deep, for finding its checks and whether it's new.
+    async projectFiles() {
+      try { return String(await this.tools.list('.', 3)).split('\n').map(l => l.trim()).filter(l => l && l !== '(empty)'); } catch (_) { return []; }
+    }
+    async findChecks(files) {
+      const t = this.tools;
+      if (!t) return;
+      if (!files) files = await this.projectFiles();
+      const names = async p => String(await t.list(p, 1)).split('\n').map(l => l.trim().replace(/\/$/, '').split('/').pop()).filter(Boolean);
+      try { this.checks = await projectChecks(files, p => t.read(p), names); } catch (_) { this.checks = []; }
+      this.checksStale = false;
+      // Said once, calmly, by the app: "swper will check its work with make test."
+      const main = this.checkNames()[0];
+      if (main && main !== this.checksShown) { this.checksShown = main; this.emit({ type: 'checks', main, commands: this.checks.map(c => c.cmd) }); }
+    }
+    // The checks to name, tests first, a few of them.
+    checkNames() {
+      const cs = (this.checks || []).filter(c => !/^(node --check|dotnet list package|dotnet restore|tsc --noEmit|cargo clippy|pytest|python -m \w+|go (build|test|vet)|(yarn|pnpm) run \S+|npm run test)$/.test(c.cmd));
+      return [...cs.filter(c => checkKind(c.cmd) === 'test'), ...cs.filter(c => checkKind(c.cmd) !== 'test')].map(c => c.cmd);
+    }
+    wroteFile(p) {
+      p = String(p || '').replace(/^\.\//, '');
+      this.wrote.add(p);
+      if (CHECK_FILES.test(p)) this.checksStale = true;
+    }
+
     // After an edit that changes what a function takes, list the places that call it.
     async callerNote(oldText, newText) {
       if (!this.tools || !this.tools.search) return '';
@@ -980,7 +1290,8 @@
     // After trimming, the system message also lists the working notes in one place. (They are in
     // the conversation too, inside the note calls, which trimming never removes.)
     refreshSystem() {
-      let sys = systemPrompt(this.mode, this.projectName, this.today, this.toolList(), { aboutProjects: this.projectsOn, firstRun: this.firstRun, selfSource: this.selfSource });
+      let sys = systemPrompt(this.mode, this.projectName, this.today, this.toolList(), { aboutProjects: this.projectsOn, firstRun: this.firstRun, selfSource: this.selfSource,
+        checks: this.mode === 'coder' ? this.checkNames() : [], planFirst: this.planFirst });
       if (this.mode === 'coder' && this.memory) sys += '\n\n' + this.memory;
       if (this.notes.length) sys += '\n\nYour working notes for this task (kept even when old tool output is removed):\n' + this.notes.map(n => '- ' + n).join('\n');
       this.messages[0] = { role: 'system', content: sys };
@@ -1027,7 +1338,7 @@
     return `swper-${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}-${tail}`;
   }
 
-  const api = { Agent, wantsBigger, BIG_CUE, vagueFind, FIRST_RUN, applyPlan, planSummary, taskTrace, DECISIONS_PATH, LESSONS_PATH, MAIL_CUE, wantsMail, PROJECT_CUE, wantsProject, ABOUT_PROJECTS, SELF_SOURCE, exportChat, chatId, attachedMessage, CODER_TOOLS, PERSONAL_TOOLS, PERSONAL_CUE, coderTools, personalTools, systemPrompt, clip, numbered, outline, formatEvents };
+  const api = { Agent, projectChecks, matchCheck, autoRunCheck, checkKind, testSummary, errorLines, wantsPlan, REPAIR_ROUNDS, PLAN_FIRST, wantsBigger, BIG_CUE, vagueFind, FIRST_RUN, applyPlan, planSummary, taskTrace, DECISIONS_PATH, LESSONS_PATH, MAIL_CUE, wantsMail, PROJECT_CUE, wantsProject, ABOUT_PROJECTS, SELF_SOURCE, exportChat, chatId, attachedMessage, CODER_TOOLS, PERSONAL_TOOLS, PERSONAL_CUE, coderTools, personalTools, systemPrompt, clip, numbered, outline, formatEvents };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.SwperAgent = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

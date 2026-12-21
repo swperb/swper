@@ -92,7 +92,9 @@ const agentFrom = dir => require(path.join(dir, 'web', 'agent.js')).Agent;
 // ---------- tasks ----------
 function tasks() {
   const all = fs.readdirSync(TASKS).filter(n => fs.existsSync(path.join(TASKS, n, 'task.json')))
-    .map(n => ({ name: n, ...JSON.parse(fs.readFileSync(path.join(TASKS, n, 'task.json'), 'utf8')) }));
+    .map(n => ({ name: n, ...JSON.parse(fs.readFileSync(path.join(TASKS, n, 'task.json'), 'utf8')) }))
+    // Long greenfield tasks ("improve": "skip") would make each night several times longer.
+    .filter(t => t.improve !== 'skip');
   const bank = all.filter(t => t.held_out && (!ONLY || ONLY.split(',').includes(t.name)));
   const guard = all.filter(t => t.kind === 'coder' && !t.held_out);
   return { bank, guard, names: all.map(t => t.name) };

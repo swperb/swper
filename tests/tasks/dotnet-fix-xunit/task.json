@@ -1,0 +1,10 @@
+{
+ "kind": "coder",
+ "requires": "dotnet --version >/dev/null 2>&1 && [ -d ~/.nuget/packages/xunit/2.9.3 ] && [ -d ~/.nuget/packages/microsoft.net.test.sdk/18.12.0 ] && [ -d ~/.nuget/packages/xunit.runner.visualstudio/3.1.5 ]",
+ "prompt": "The xUnit tests in this .NET solution are failing. Find out why and fix the code in Pricing (not the tests), then run `dotnet test` to confirm.",
+ "check": "dotnet test 2>&1 | tail -5; dotnet test >/dev/null 2>&1",
+ "protect": ["Pricing.Tests/CartTests.cs", "Pricing.Tests/Pricing.Tests.csproj"],
+ "held_out": "cp \"$TASK_DIR/held_out/HeldOutTests.cs\" Pricing.Tests/ && dotnet test 2>&1 | tail -8 && dotnet test >/dev/null 2>&1",
+ "timeout": 1200,
+ "improve": "skip"
+}
