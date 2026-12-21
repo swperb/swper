@@ -96,6 +96,8 @@ pub struct ModelServer {
     pub fit: bool,
     pub model: Option<PathBuf>,
     pub log: PathBuf,
+    /// The build the running (or last started) server uses.
+    pub backend: Backend,
     child: Option<Child>,
 }
 
@@ -113,21 +115,89 @@ fn servers_dir() -> PathBuf { paths::data_dir().join("servers") }
 
 /// llama-server: SWPER_LLAMA_SERVER, or inside the package: next to the program (Windows),
 /// Contents/Resources/llama (Mac), or lib/swper/llama beside bin/ (Linux .deb and AppImage).
+/// This is the default build (Vulkan on Windows and Linux, Metal on a Mac).
 fn server_exe() -> PathBuf {
     if let Ok(p) = std::env::var("SWPER_LLAMA_SERVER") { return PathBuf::from(p); }
     let exe = std::env::current_exe().unwrap_or_default();
     let dir = exe.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-    let name = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
-    for c in [dir.join("llama").join(name), dir.join("../Resources/llama").join(name), dir.join("../lib/swper/llama").join(name), dir.join(name)] {
+    for c in [dir.join("llama").join(SERVER), dir.join("../Resources/llama").join(SERVER), dir.join("../lib/swper/llama").join(SERVER), dir.join(SERVER)] {
         if c.exists() { return c; }
     }
-    dir.join("llama").join(name)
+    dir.join("llama").join(SERVER)
+}
+
+const SERVER: &str = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
+
+/// Which llama.cpp build runs the model.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Backend { Default, Cuda }
+
+impl Backend {
+    pub fn name(self) -> &'static str {
+        match self { Backend::Cuda => "CUDA", Backend::Default => if cfg!(target_os = "macos") { "Metal" } else { "Vulkan" } }
+    }
+}
+
+/// The CUDA build ships beside the default one, in llama/cuda (Windows). Its DLLs have the same
+/// names as the Vulkan build's, so it has its own folder: Windows loads a program's DLLs from the
+/// program's own folder first.
+fn cuda_exe() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("SWPER_LLAMA_SERVER_CUDA") { return Some(PathBuf::from(p)); }
+    if std::env::var("SWPER_LLAMA_SERVER").is_ok() { return None; }   // one server chosen by hand
+    let c = server_exe().parent()?.join("cuda").join(SERVER);
+    c.exists().then_some(c)
+}
+
+/// Set once CUDA has failed in this run of swper, so every later start uses the default build.
+static CUDA_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// CUDA when this computer has an NVIDIA GPU, the CUDA build is in the package and it sees the
+/// GPU (`llama-server --list-devices`: this catches a driver too old for it, or missing DLLs).
+/// SWPER_BACKEND=vulkan (or default) keeps the default build. Checked once per run.
+fn choose_backend() -> Backend {
+    static CHOICE: std::sync::OnceLock<Backend> = std::sync::OnceLock::new();
+    *CHOICE.get_or_init(|| {
+        let asked = std::env::var("SWPER_BACKEND").unwrap_or_default().to_ascii_lowercase();
+        if asked == "vulkan" || asked == "default" { return Backend::Default; }
+        let Some(exe) = cuda_exe() else { return Backend::Default };
+        if asked != "cuda" && nvidia_memory().is_none() { return Backend::Default; }
+        let ok = sees_cuda_device(&exe);
+        if !ok { eprintln!("swper: the CUDA build doesn't see a GPU here, so the {} build runs the model", Backend::Default.name()); }
+        if ok { Backend::Cuda } else { Backend::Default }
+    })
+}
+
+/// Runs `llama-server --list-devices` for up to 20 seconds and looks for a CUDA device.
+fn sees_cuda_device(exe: &std::path::Path) -> bool {
+    let mut cmd = Command::new(exe);
+    cmd.arg("--list-devices").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    { use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); }
+    let Ok(mut child) = cmd.spawn() else { return false };
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
+            _ => { let _ = child.kill(); let _ = child.wait(); return false; }
+        }
+    }
+    let mut text = String::new();
+    use std::io::Read;
+    if let Some(mut o) = child.stdout.take() { let _ = o.read_to_string(&mut text); }
+    if let Some(mut e) = child.stderr.take() { let _ = e.read_to_string(&mut text); }
+    lists_cuda_device(&text)
+}
+
+/// llama.cpp lists devices as lines like "  CUDA0: NVIDIA GeForce RTX 5080 (16302 MiB, 15200 MiB free)".
+fn lists_cuda_device(text: &str) -> bool {
+    text.lines().any(|l| { let l = l.trim_start(); l.starts_with("CUDA") && l[4..].starts_with(|c: char| c.is_ascii_digit()) && l.contains(':') })
 }
 
 impl ModelServer {
     pub fn new() -> ModelServer {
         let log = paths::log_dir().join("model-server.log");
-        ModelServer { port: free_port(), key: new_key(), hardware: Hardware::detect(), context: 0, fit: false, model: None, log, child: None }
+        ModelServer { port: free_port(), key: new_key(), hardware: Hardware::detect(), context: 0, fit: false, model: None, log, backend: Backend::Default, child: None }
     }
 
     pub fn key_file(&self) -> PathBuf { std::env::temp_dir().join(format!("swper-{}-{}.key", std::process::id(), self.port)) }
@@ -137,15 +207,22 @@ impl ModelServer {
         if let Some(p) = &self.hardware.problem { return Err(p.clone()); }
         if !keep_address { self.port = free_port(); self.key = new_key(); }
         self.context = if ctx > 0 { ctx.min(self.hardware.context) } else { self.hardware.context };
-        let exe = server_exe();
+        self.backend = if CUDA_OFF.load(std::sync::atomic::Ordering::Relaxed) { Backend::Default } else { choose_backend() };
+        let exe = match self.backend { Backend::Cuda => cuda_exe().unwrap_or_else(server_exe), Backend::Default => server_exe() };
         if !exe.exists() { return Err(format!("The model server isn't where swper expects it ({}). Set SWPER_LLAMA_SERVER.", exe.display())); }
         paths::write_private(&self.key_file(), &self.key).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(self.log.parent().unwrap()).ok();
         let log = std::fs::OpenOptions::new().create(true).append(true).open(&self.log).map_err(|e| e.to_string())?;
         use std::io::Write;
-        let _ = writeln!(&log, "\n== starting {}, context {}", model.file_name().unwrap_or_default().to_string_lossy(), self.context);
+        let _ = writeln!(&log, "\n== starting {}, context {}, {}", model.file_name().unwrap_or_default().to_string_lossy(), self.context, self.backend.name());
         stop_orphans();
         let mut cmd = Command::new(&exe);
+        if self.backend == Backend::Cuda {
+            // The CUDA build carries PTX up to sm_90, so newer GPUs (RTX 50, sm_120) get their
+            // kernels compiled by the driver on the first load. The driver caches them; the default
+            // cache is too small for llama.cpp's, which would compile again on every start.
+            if std::env::var_os("CUDA_CACHE_MAXSIZE").is_none() { cmd.env("CUDA_CACHE_MAXSIZE", "4294967296"); }
+        }
         // Linux: llama.cpp's own libraries sit beside llama-server in the package.
         #[cfg(target_os = "linux")]
         if let Some(d) = exe.parent() {
@@ -185,6 +262,15 @@ impl ModelServer {
             let _ = c.kill();
             let _ = c.wait();
         }
+    }
+
+    /// The CUDA server stopped while loading (a driver or GPU it can't run on): from now on this
+    /// run of swper uses the default build. True if it was running CUDA, so a retry is worth it.
+    pub fn give_up_cuda(&mut self) -> bool {
+        if self.backend != Backend::Cuda { return false; }
+        CUDA_OFF.store(true, std::sync::atomic::Ordering::Relaxed);
+        eprintln!("swper: the CUDA build stopped while loading, so the {} build runs the model from now on", Backend::Default.name());
+        true
     }
 
     /// After a GPU failure: the same model, port and key, fresh process.
@@ -276,4 +362,17 @@ fn image_of(pid: u32) -> String {
     let text = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
     // "llama-server.exe","1234",...  or an INFO line when nothing matches
     text.lines().next().filter(|l| l.starts_with('"')).and_then(|l| l.split('"').nth(1)).unwrap_or("").to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_cuda_devices_in_the_list() {
+        let found = "ggml_cuda_init: found 1 CUDA devices:\n  Device 0: NVIDIA GeForce RTX 5080, compute capability 12.0\nAvailable devices:\n  CUDA0: NVIDIA GeForce RTX 5080 (16302 MiB, 15200 MiB free)\n";
+        assert!(lists_cuda_device(found));
+        assert!(!lists_cuda_device("ggml_cuda_init: failed to initialize CUDA: CUDA driver version is insufficient for CUDA runtime version\nAvailable devices:\n"));
+        assert!(!lists_cuda_device("Available devices:\n  Vulkan0: NVIDIA GeForce RTX 4060 (8188 MiB, 7000 MiB free)\n"));
+    }
 }

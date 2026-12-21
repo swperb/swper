@@ -115,8 +115,10 @@ jobs:
           **Windows:** run \`swper_${VERSION}_x64-setup.exe\`. It installs for you alone, with no admin
           prompt. It isn't code-signed yet, so the first time Windows shows "Windows protected your
           PC": click **More info**, then **Run anyway**. The \`.msi\` is the same app for managed
-          installs. An NVIDIA card with 8 GB or more makes it fast (llama.cpp's Vulkan build);
-          without one it runs on the processor, more slowly.
+          installs. An NVIDIA card with 8 GB or more makes it fast: swper runs llama.cpp's CUDA
+          build on it (driver 551.61 or newer), and the Vulkan build where CUDA can't run. The
+          first start on an RTX 50 card takes a few extra minutes while the driver prepares the
+          GPU code; later starts are quick. Without a GPU it runs on the processor, more slowly.
 
           **Linux:** make the \`.AppImage\` executable and run it, or install the \`.deb\`.
 

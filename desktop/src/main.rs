@@ -71,7 +71,17 @@ fn start_up(app: AppHandle) {
             };
             *host.quick.lock().unwrap() = true;
             inst.set("ready", "", 1.0, false);
-            server::wait_port_healthy(port, std::time::Duration::from_secs(120));   // the first answer comes first
+            if !server::wait_port_healthy(port, std::time::Duration::from_secs(120)) {   // the first answer comes first
+                // CUDA stopped while loading: the same small model on the default build.
+                let mut sv = host.server.lock().unwrap();
+                if !sv.running() && sv.give_up_cuda() {
+                    let quick = sv.model.clone().unwrap_or_default();
+                    if let Err(e) = sv.start(quick, 32_768, true) { drop(sv); engine_failed(inst, &e); return; }
+                    let port = sv.port;
+                    drop(sv);
+                    server::wait_port_healthy(port, std::time::Duration::from_secs(120));
+                }
+            }
             if let Some(full) = inst.prepare(true) {
                 inst.set_full(full);
                 inst.set("ready", "", 1.0, true);
@@ -122,6 +132,11 @@ fn index_and_start(host: &Host, model: std::path::PathBuf) {
             if !host.server.lock().unwrap().running() { stopped = true; break; }
         }
         if !stopped { break port; }
+        // The CUDA build stopped: the same plan on the default build before asking for less.
+        if host.server.lock().unwrap().give_up_cuda() {
+            record.note("The CUDA build stopped while loading here, so swper runs the model with the Vulkan build.".into());
+            continue;
+        }
         // It stopped while loading, usually for want of memory: try again with less context.
         let Some(smaller) = indexer::next_context(plan.context) else {
             inst.fail("swper's AI engine stopped while loading. This usually means the computer ran short of memory: close some apps, then open swper again.",
@@ -131,11 +146,15 @@ fn index_and_start(host: &Host, model: std::path::PathBuf) {
         plan.context = smaller;
         record.0["context"] = smaller.into();
     };
-    // Measure once per machine, model and context, and keep that. A speed measured cold (0.1.0)
+    let backend = host.server.lock().unwrap().backend.name();
+    record.0["backend"] = backend.into();
+    record.note(format!("llama.cpp's {backend} build runs the model."));
+    // Measure once per machine, model, context and llama.cpp build, and keep that. A speed measured cold (0.1.0)
     // or on a busy GPU isn't typical, so it's measured again. The reasons are always today's plan.
     let prev = before.0.get("measured")
         .filter(|m| m.get("warm").is_some() && m.get("busy").and_then(|b| b.as_bool()) != Some(true))
         .filter(|_| known == Some(plan.context))
+        .filter(|_| before.0.get("backend").and_then(|b| b.as_str()).unwrap_or("Vulkan") == backend || cfg!(target_os = "macos"))
         .and_then(|m| Some((m.get("promptPerSecond")?.as_f64()?, m.get("writePerSecond")?.as_f64()?)));
     match prev {
         Some((read, write)) => record.set_measured(read, write, false),
@@ -227,8 +246,14 @@ fn switch_to_full(app: &AppHandle) -> Result<Value, String> {
     let overlap = host.server.lock().unwrap().hardware.memory_gb >= 24;
     if !overlap { host.server.lock().unwrap().stop(); }
     let mut next = server::ModelServer::new();
-    next.start(full, 0, false)?;
-    if !next.wait_healthy(std::time::Duration::from_secs(180)) {
+    next.start(full.clone(), 0, false)?;
+    let mut healthy = next.wait_healthy(std::time::Duration::from_secs(180));
+    if !healthy && !next.running() && next.give_up_cuda() {
+        next.stop();
+        next.start(full.clone(), 0, false)?;
+        healthy = next.wait_healthy(std::time::Duration::from_secs(180));
+    }
+    if !healthy {
         let log = next.log.display().to_string();
         next.stop();
         return Err(format!("The full model did not start. Details are in {log}"));

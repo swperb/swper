@@ -40,7 +40,8 @@ jobs:
             platform: windows-x86_64
             bundles: msi,nsis
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    # Windows compresses the 1.4 GB CUDA build into both installers.
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -81,6 +82,11 @@ jobs:
 
       - name: llama.cpp (pinned)
         run: desktop/fetch-llama.sh ${{ matrix.platform }} desktop/llama
+
+      - name: llama.cpp CUDA build (pinned), beside the Vulkan one
+        # swper runs it on NVIDIA GPUs and falls back to Vulkan where it can't (server.rs).
+        if: runner.os == 'Windows'
+        run: desktop/fetch-llama.sh windows-x86_64-cuda desktop/llama/cuda
 
       - name: Package
         working-directory: desktop

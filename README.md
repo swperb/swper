@@ -23,7 +23,9 @@ if it's the lighter one.
 - **Windows:** run `swper_VERSION_x64-setup.exe`. It installs for you alone, with no admin
   prompt. swper isn't code-signed on Windows yet, so the first time, Windows shows "Windows
   protected your PC": click **More info**, then **Run anyway**. An NVIDIA card with 8 GB or more
-  makes it fast; without one it runs on the processor, more slowly.
+  makes it fast: swper runs llama.cpp's CUDA build on it (NVIDIA driver 551.61 or newer), and its
+  Vulkan build where CUDA can't run. The first start on an RTX 50 card takes a few extra minutes
+  while the driver prepares the GPU code. Without a GPU it runs on the processor, more slowly.
 - **Linux:** make the `.AppImage` executable and run it, or install the `.deb`.
 
 On first launch swper downloads the model that suits your computer (6–10 GB) and checks it
