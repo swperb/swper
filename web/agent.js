@@ -1082,6 +1082,91 @@
     return lines.join('\n');
   }
 
+  // ---------- public problem reports ----------
+  // Reports go openly on GitHub, where anyone can read them, so that a problem one person hits
+  // becomes a test and a fix for everyone. Built to help fix swper, not to collect people's data:
+  // what came from the person's mail, files and calendar is left out (it is often about other
+  // people, who agreed to nothing), and so are attached documents, swper's answers that may quote
+  // them, things that look like keys or passwords, and email addresses. The person sees the exact
+  // text, can edit it, and posts it themselves. (The app also swaps the home folder for ~.)
+  const SECRET_RES = [
+    /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+    /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, /\bgh[pousr]_[A-Za-z0-9]{30,}\b/g, /\bgithub_pat_\w{30,}/g,
+    /\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}/g, /\bxox[abpr]-[A-Za-z0-9-]{10,}/g, /\bAIza[0-9A-Za-z_-]{35}\b/g,
+    /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
+  ];
+  // Returns [text without secrets and email addresses, how many secrets were removed].
+  function scrubSecrets(text) {
+    let s = String(text == null ? '' : text), n = 0;
+    for (const re of SECRET_RES) s = s.replace(re, () => (n++, '[removed: looked like a key]'));
+    s = s.replace(/\b((?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret)["']?\s*[:=]\s*)(["']?)([^\s"',;]{6,})\2/gi,
+      (m, k, q) => (n++, `${k}${q}[removed]${q}`));
+    s = s.replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b/gi, '[email removed]');
+    return [s, n];
+  }
+  const PUBLIC_LIMIT = 60000;   // a GitHub issue holds 65,536 characters
+  function publicReport(messages, meta = {}, limit = PUBLIC_LIMIT) {
+    const removed = { personal: 0, answers: 0, documents: 0, secrets: 0 };
+    const personalCalls = new Set();
+    let afterPersonal = false;
+    const fence = t => { const s = String(t == null ? '' : t); const f = s.includes('```') ? '~~~~' : '```'; return `${f}\n${s}\n${f}`; };
+    const parts = [];   // [text, can be shortened]
+    for (const m of messages || []) {
+      if (m.role === 'system') continue;   // swper's own prompt: the version above says which
+      if (m.role === 'user') {
+        let c = String(m.content || '');
+        const att = c.match(/^Attached document "([^"]+)"[^\n]*:\n\n[\s\S]*\n(?:```|~~~~)\n\n([\s\S]*)$/);
+        if (att) { removed.documents++; c = `[attached document "${att[1]}": its text is left out]\n\n${att[2]}`; }
+        parts.push([`### Person\n\n${c}\n`, false]);
+        continue;
+      }
+      if (m.role === 'assistant') {
+        const out = ['### swper', ''];
+        if (m.content && m.content.trim()) {
+          if (afterPersonal) { removed.answers++; out.push('[swper\'s answer is left out: it may quote the person\'s mail or files]', ''); }
+          else out.push(String(m.content), '');
+        }
+        for (const c of m.tool_calls || []) {
+          const name = c.function && c.function.name;
+          if (PERSONAL_NAMES.has(name)) personalCalls.add(c.id);
+          out.push(`Tool call \`${name}\`:`, '', fence(c.function && c.function.arguments), '');
+        }
+        parts.push([out.join('\n'), false]);
+        continue;
+      }
+      if (m.role === 'tool') {
+        if (personalCalls.has(m.tool_call_id)) {
+          afterPersonal = true; removed.personal++;
+          parts.push(['Result: [left out: it came from the person\'s own mail, files or calendar]\n', false]);
+        } else parts.push([`Result:\n\n${fence(m.content)}\n`, true]);
+      }
+    }
+    const head = [`- **Chat ID:** ${meta.id || '?'}`, `- **swper:** ${meta.version || '?'} · ${meta.model || '?'} · ${meta.mode || '?'} mode`,
+      `- **Computer:** ${[meta.os, meta.memoryGB ? meta.memoryGB + ' GB' : ''].filter(Boolean).join(', ') || '?'}`,
+      ...(meta.extra ? ['- ' + String(meta.extra)] : []), '', '### What went wrong', '', String(meta.note || '(not described)'), '', '## Conversation', ''].join('\n');
+    // Too long for one issue: shorten the longest tool output (keep its start and end) until it fits.
+    const size = () => head.length + parts.reduce((a, p) => a + p[0].length + 1, 0);
+    while (size() > limit) {
+      let i = -1;
+      parts.forEach((p, k) => { if (p[1] && (i < 0 || p[0].length > parts[i][0].length)) i = k; });
+      if (i < 0 || parts[i][0].length < 400) break;
+      const t = parts[i][0], keep = Math.max(150, Math.floor(t.length / 4));
+      parts[i] = [`${t.slice(0, keep)}\n[... ${t.length - 2 * keep} characters cut to fit ...]\n${t.slice(-keep)}`, true];
+    }
+    let body = head + parts.map(p => p[0]).join('\n');
+    if (body.length > limit) body = body.slice(0, limit - 40) + '\n\n[... the rest is cut to fit ...]';
+    const [clean, secrets] = scrubSecrets(body);
+    removed.secrets = secrets;
+    return { body: clean, removed };
+  }
+  // One line for the person: what the report leaves out.
+  function removedSummary(r) {
+    const bits = [r.personal && `${r.personal} result${r.personal > 1 ? 's' : ''} from your mail, files or calendar`,
+      r.answers && `${r.answers} answer${r.answers > 1 ? 's' : ''} that may quote them`, r.documents && `${r.documents} attached document${r.documents > 1 ? 's' : ''}`,
+      r.secrets && `${r.secrets} thing${r.secrets > 1 ? 's' : ''} that looked like a password or key`].filter(Boolean);
+    return bits.length ? 'Left out: ' + bits.join(', ') + '. Email addresses are removed too.' : 'Email addresses and anything that looks like a password or key are removed.';
+  }
+
   // A document the person attached, as the model sees it: its whole text, then the request. The
   // first words say the text is already here, so the model works from it instead of looking for
   // a file of that name (it can search the person's files, which invited that mistake).
@@ -1098,7 +1183,7 @@
     return `swper-${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}-${tail}`;
   }
 
-  const api = { Agent, vagueFind, FIRST_RUN, applyPlan, planSummary, taskTrace, DECISIONS_PATH, LESSONS_PATH, MAIL_CUE, MONEY_CUE, wantsMail, PROJECT_CUE, wantsProject, issueRef, githubRepo, issueCommand, ABOUT_PROJECTS, ABOUT_SELF_DEV, SELF_SOURCE, SELF_CUSTOM, HARNESS_FIXED, exportChat, chatId, attachedMessage, CODER_TOOLS, PERSONAL_TOOLS, PERSONAL_CUE, coderTools, personalTools, systemPrompt, clip, numbered, outline, formatEvents };
+  const api = { Agent, publicReport, scrubSecrets, removedSummary, vagueFind, FIRST_RUN, applyPlan, planSummary, taskTrace, DECISIONS_PATH, LESSONS_PATH, MAIL_CUE, MONEY_CUE, wantsMail, PROJECT_CUE, wantsProject, issueRef, githubRepo, issueCommand, ABOUT_PROJECTS, ABOUT_SELF_DEV, SELF_SOURCE, SELF_CUSTOM, HARNESS_FIXED, exportChat, chatId, attachedMessage, CODER_TOOLS, PERSONAL_TOOLS, PERSONAL_CUE, coderTools, personalTools, systemPrompt, clip, numbered, outline, formatEvents };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.SwperAgent = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

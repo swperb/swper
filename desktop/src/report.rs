@@ -1,7 +1,10 @@
-// Reporting a problem. swper saves a report file on this computer and opens a new GitHub issue in
-// the person's browser with a short summary filled in, so they see exactly what would be shared
-// and press Submit themselves. swper itself sends nothing. The issue page is this repository's
-// (SWPER_ISSUES_URL, set at build time from the repository the build comes from).
+// Reporting a problem. Start-up problems: swper saves a report file and opens a new GitHub issue in
+// the browser with a short summary filled in; the person presses Submit. Chat problems: reports
+// are public on GitHub, so one person's problem becomes a test and a fix for everyone. The person
+// sees the exact text first (web/agent.js publicReport leaves out mail, files, keys and email
+// addresses; redact here swaps the home folder for ~) and posts it with one click: through gh when
+// it is signed in, else the issue page opens with the report on the clipboard to paste.
+// The issue page is this repository's (SWPER_ISSUES_URL, set at build time).
 
 use crate::paths;
 use serde_json::Value;
@@ -30,6 +33,39 @@ pub fn redact(text: &str) -> String {
         t = t.replace(&format!("/{user}/"), "/you/").replace(&format!("\\{user}\\"), "\\you\\");
     }
     t
+}
+
+/// owner/repo of the issue page (https://github.com/OWNER/REPO/issues/new).
+pub fn issues_repo(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://github.com/")?;
+    let mut it = rest.split('/');
+    let (o, r) = (it.next()?, it.next()?);
+    let ok = |x: &str| !x.is_empty() && x.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    (ok(o) && ok(r)).then(|| format!("{o}/{r}"))
+}
+
+/// gh, if it is installed and signed in. A Mac app doesn't get the shell's PATH, so look where
+/// Homebrew puts it too.
+fn gh() -> Option<String> {
+    for exe in ["gh", "/opt/homebrew/bin/gh", "/usr/local/bin/gh"] {
+        let ok = crate::proc::no_window(&mut std::process::Command::new(exe)).args(["auth", "status"])
+            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+            .status().map(|s| s.success()).unwrap_or(false);
+        if ok { return Some(exe.to_string()); }
+    }
+    None
+}
+
+/// Posts a public report as a new issue with gh. Ok(Some(url)) when posted, Ok(None) when gh
+/// isn't there or isn't signed in (the caller falls back to the browser), Err when gh failed.
+pub fn post_with_gh(repo: &str, title: &str, body_file: &std::path::Path) -> Result<Option<String>, String> {
+    let Some(exe) = gh() else { return Ok(None) };
+    let out = crate::proc::no_window(&mut std::process::Command::new(&exe))
+        .args(["issue", "create", "-R", repo, "--title", title, "--body-file"]).arg(body_file)
+        .stdin(std::process::Stdio::null()).output().map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    if !out.status.success() { return Err(format!("gh couldn't post it: {}", redact(String::from_utf8_lossy(&out.stderr).trim()))); }
+    Ok(text.lines().map(str::trim).find(|l| l.starts_with("https://")).map(String::from).or(Some(String::new())))
 }
 
 fn log_tail(lines: usize) -> String {
@@ -68,5 +104,8 @@ mod tests {
         let link = issue_link("https://github.com/o/r/issues/new", "swper didn't start: a & b", "line 1\nline 2 #3");
         assert!(link.starts_with("https://github.com/o/r/issues/new?title=swper%20didn%27t%20start%3A%20a%20%26%20b&body=line%201%0Aline%202%20%233"));
         assert!(issue_link("https://x/new", "t", &"é".repeat(9000)).len() < 5000 * 6 + 100);
+        assert_eq!(issues_repo("https://github.com/swperb/swper/issues/new").as_deref(), Some("swperb/swper"));
+        assert_eq!(issues_repo("https://example.com/a/b/issues/new"), None);
+        assert_eq!(issues_repo("https://github.com/a b/c/issues/new"), None);
     }
 }

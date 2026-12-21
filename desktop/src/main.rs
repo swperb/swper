@@ -466,6 +466,22 @@ async fn swper_op(app: AppHandle, host: State<'_, Host>, op: String, args: Optio
             open_in_browser(&report::issue_link(&base, s(&a, "title").unwrap_or(""), s(&a, "body").unwrap_or("")))?;
             Ok(json!(true))
         }
+        // A public chat report: the exact text the person saw and approved (redacted again here).
+        "reportRedact" => Ok(json!(report::redact(s(&a, "text").unwrap_or("")))),
+        "publishReport" => {
+            let base = report::issues_url().ok_or("This copy of swper has no issue page to report to.")?;
+            let repo = report::issues_repo(&base).ok_or("The issue page isn't on GitHub.")?;
+            let title = s(&a, "title").unwrap_or("Problem in a chat").chars().take(200).collect::<String>();
+            let body = report::redact(s(&a, "body").unwrap_or(""));
+            let p = paths::data_dir().join("reports").join(chats::safe_name(s(&a, "name").unwrap_or("report.md")));
+            paths::write_private(&p, &body).map_err(|e| e.to_string())?;
+            let (t2, p2) = (title.clone(), p.clone());
+            let posted = tauri::async_runtime::spawn_blocking(move || report::post_with_gh(&repo, &t2, &p2)).await.map_err(|e| e.to_string())??;
+            if let Some(url) = posted { return Ok(json!({"url": url})); }
+            app.clipboard().write_text(body).map_err(|e| e.to_string())?;
+            open_in_browser(&report::issue_link(&base, &title, "The report is on your clipboard: paste it here (Ctrl+V, or Cmd+V on a Mac), then press Submit."))?;
+            Ok(json!({"pasted": true}))
+        }
         "reportStartup" => {
             let machine = MACHINE.lock().unwrap().get("machine").cloned().unwrap_or_else(|| {
                 let sv = host.server.lock().unwrap(); indexer::Machine::detect(sv.hardware.memory_gb, sv.hardware.vram_gb, server::vram_free_gb()).to_json() });

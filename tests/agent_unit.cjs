@@ -512,5 +512,31 @@ const results = e => e.filter(x => x.type === 'tool').map(x => x.result);
     assert.ok(h.messages.some(m => m.role === 'user' && /paste the issue text/.test(m.content)), 'the model asks for the issue text');
   }
 
+  // Public reports: mail, files, attached documents, keys and email addresses stay out.
+  {
+    const { publicReport, scrubSecrets, removedSummary } = require('../web/agent.js');
+    const msgs = [
+      { role: 'system', content: 'SYSTEM PROMPT TEXT' },
+      { role: 'user', content: 'Did my refund from Trailhead arrive?' },
+      { role: 'assistant', content: '', tool_calls: [{ id: 'm1', type: 'function', function: { name: 'read_mail', arguments: '{"id":"1003"}' } }] },
+      { role: 'tool', tool_call_id: 'm1', content: 'From: jane.doe@trailhead.com\nRefund of $129.95 for order 5521' },
+      { role: 'assistant', content: 'Yes: Jane Doe refunded $129.95 on order 5521.' },
+      { role: 'user', content: 'Attached document "lease.pdf". Its full text is below, already in this message, so there is nothing to open or search for:\n\n```\nTenant: Sam Roe, 12 Elm St\n```\n\nsummarize it' },
+    ];
+    const r = publicReport(msgs, { id: 'swper-x', version: '0.1.3', note: 'it was slow' });
+    assert.ok(!/SYSTEM PROMPT TEXT|129\.95|5521|Jane|jane\.doe|Sam Roe|Elm St/.test(r.body), 'personal data stays out: ' + r.body);
+    assert.ok(/Did my refund/.test(r.body) && /summarize it/.test(r.body) && /it was slow/.test(r.body) && /lease\.pdf/.test(r.body), 'the person\'s own words stay');
+    assert.deepStrictEqual([r.removed.personal, r.removed.answers, r.removed.documents], [1, 1, 1]);
+    const [clean, n] = scrubSecrets('key=AKIAABCDEFGHIJKLMNOP token: "ghp_' + 'a'.repeat(36) + '" password=hunter22 mail me at a.b@c.io');
+    assert.ok(!/AKIA|ghp_|hunter22|a\.b@c\.io/.test(clean) && n === 3, 'secrets removed: ' + clean);
+    // A coding chat goes whole; a long one is cut to fit one issue, keeping each output's start and end.
+    const big = [{ role: 'user', content: 'Go tackle issue #1218' },
+      { role: 'assistant', content: '', tool_calls: [{ id: 'r1', type: 'function', function: { name: 'run_command', arguments: '{"command":"git log"}' } }] },
+      { role: 'tool', tool_call_id: 'r1', content: 'START' + 'x'.repeat(200000) + 'END' }, { role: 'assistant', content: 'I stopped after 60 steps.' }];
+    const b = publicReport(big, {});
+    assert.ok(b.body.length <= 60000 && /START/.test(b.body) && /END/.test(b.body) && /I stopped after 60 steps/.test(b.body) && /git log/.test(b.body), 'fits, ends kept');
+    assert.match(removedSummary(r.removed), /1 result from your mail/);
+  }
+
   console.log('agent_unit: all checks passed');
 })().catch(e => { console.error(e); process.exit(1); });

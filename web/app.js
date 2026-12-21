@@ -1027,9 +1027,8 @@
 
   // ---------- export a chat, report a problem ----------
   // Every chat has an id (shown in the sidebar). Exports and reports carry it, so a report and its
-  // saved chat can be matched later. Nothing is sent anywhere: export saves a file; report saves
-  // the chat on this Mac, shows it in Finder, and opens a new GitHub issue with only the id, the
-  // app details and what the person wrote. They decide whether to attach the chat.
+  // saved chat can be matched later. Export saves a file. Report posts publicly on GitHub, only
+  // after the person has seen and approved the exact text (reportCard).
   function chatMeta(note) {
     const c = state.cfg || {};
     return { id: state.chatId, when: new Date().toLocaleString(), version: c.version, model: c.model, context: c.context,
@@ -1054,6 +1053,8 @@
   function flash(text) { const s = $('status'); s.textContent = text; clearTimeout(flash.t); flash.t = setTimeout(() => { s.textContent = STATUS; }, 4000); }
   async function copyChatId() { try { await call('copyText', { text: state.chatId }); flash(`Copied chat ID ${state.chatId}`); } catch (_) {} }
 
+  // Reports are public on GitHub: a problem one person hits becomes a test and a fix for
+  // everyone. Step 1, what went wrong; step 2, the exact public text (editable), then Post.
   function reportCard() {
     if (!agent || $('log').querySelector('.card.report:not(.done)')) return;
     $('welcome').classList.add('hidden');
@@ -1061,30 +1062,52 @@
     const box = el('div', 'card report', `<h3>Report a problem with this chat</h3>
       <div class="hint">Chat ID <code>${esc(state.chatId)}</code></div>
       <textarea rows="3" placeholder="What went wrong, or what did you expect?"></textarea>
-      <div class="hint">swper saves this chat on your computer and shows the file${c.canReport ? ', then opens a new issue in your browser with the chat ID filled in. Drag the file into the issue if you\'re happy to share it: it may contain your email or files' : '. This copy has no issue page set (SWPER_ISSUES_URL), so send the file and chat ID to whoever builds it'}.</div>`);
+      <div class="hint">${c.canReport
+        ? 'Reports are <b>public</b>: they go on swper\'s GitHub page, where anyone can read them, and become tests and fixes so the next person doesn\'t hit the same problem. Next you\'ll see exactly what will be posted, and can change it.'
+        : 'This copy has no issue page set (SWPER_ISSUES_URL), so swper saves the chat on your computer: send the file and chat ID to whoever builds it.'}</div>`);
     const row = el('div', 'actions');
-    const go = el('button', 'btn primary', c.canReport ? 'Save chat and open issue' : 'Save chat');
+    const go = el('button', 'btn primary', c.canReport ? 'Next: see what will be posted' : 'Save chat');
     const cancel = el('button', 'btn', 'Cancel');
     row.append(go, cancel); box.appendChild(row);
     $('log').appendChild(box); scrollDown(); box.querySelector('textarea').focus();
     cancel.onclick = () => box.remove();
+    const finish = msg => { row.remove(); box.classList.add('done'); box.querySelectorAll('textarea').forEach(t => { t.disabled = true; }); box.appendChild(el('div', 'hint', msg)); };
     go.onclick = async () => {
       const note = box.querySelector('textarea').value.trim();
-      const name = state.chatId + '.md';
-      try {
-        const path = await call('saveReport', { name, content: SwperAgent.exportChat(agent.messages, chatMeta(note)) });
-        let msg = `Saved as ${path.replace(/^\/Users\/[^/]+/, '~')}.`;
-        if (c.canReport) {
-          const title = `[${state.chatId}] ${note.split('\n')[0].slice(0, 80) || 'Problem in a chat'}`;
-          const body = [`**Chat ID:** \`${state.chatId}\``, `**swper:** ${c.version || '?'} · ${c.model || '?'} · ${state.project ? 'project' : 'chat'} mode · Gmail ${state.gmail.connected ? 'connected' : 'not connected'}`,
-            `**Computer:** ${c.os || '?'} · ${c.memoryGB || '?'} GB`, grandma.line(), '', '### What went wrong', '', note || '(not described)', '',
-            '### Chat', '', `Saved on the reporter's computer as \`${name}\`. Drag it here to attach it (check it first: it can contain personal email or files).`].join('\n');
-          await call('openIssue', { title, body });
-          msg += ' The issue is open in your browser: drag the file in, then submit.';
-        }
-        row.remove(); box.classList.add('done'); box.querySelector('textarea').disabled = true;
-        box.appendChild(el('div', 'hint', esc(msg)));
-      } catch (err) { box.appendChild(el('div', 'err', esc(err.message))); }
+      const meta = chatMeta(note);
+      if (!c.canReport) {
+        try {
+          const path = await call('saveReport', { name: state.chatId + '.md', content: SwperAgent.exportChat(agent.messages, meta) });
+          finish(esc(`Saved as ${path.replace(/^\/Users\/[^/]+/, '~')}.`));
+        } catch (err) { box.appendChild(el('div', 'err', esc(err.message))); }
+        return;
+      }
+      const r = SwperAgent.publicReport(agent.messages, { ...meta, extra: grandma.line() });
+      let body = r.body;
+      try { body = await call('reportRedact', { text: body }); } catch (_) {}
+      box.querySelector('textarea').disabled = true;
+      row.remove(); box.querySelectorAll(':scope > .hint')[1].remove();   // the next notice says it more plainly
+      box.appendChild(el('div', 'hint', `<b>This will be public on GitHub, for good.</b> Anyone can read it. ${esc(SwperAgent.removedSummary(r.removed))} Your home folder shows as ~. Read it through and remove anything you don't want shared.`));
+      const preview = el('textarea', 'mono');
+      preview.rows = 14; preview.value = body; preview.spellcheck = false;
+      box.appendChild(preview);
+      const row2 = el('div', 'actions');
+      const post = el('button', 'btn primary', 'Post publicly on GitHub');
+      const cancel2 = el('button', 'btn', 'Cancel');
+      row2.append(post, cancel2); box.appendChild(row2); scrollDown();
+      cancel2.onclick = () => box.remove();
+      post.onclick = async () => {
+        post.disabled = true; post.textContent = 'Posting…';
+        const title = `[${state.chatId}] ${note.split('\n')[0].slice(0, 80) || 'Problem in a chat'}`;
+        try {
+          const res = await call('publishReport', { title, body: preview.value, name: state.chatId + '.md' });
+          row2.remove(); box.classList.add('done'); preview.disabled = true;
+          box.appendChild(el('div', 'hint', res.url
+            ? `Posted: <a href="#" class="ext">${esc(res.url)}</a>. Thank you: it becomes a test, and the fix reaches everyone in an update.`
+            : res.pasted ? 'The issue page is open in your browser and the report is on your clipboard: paste it in, then press Submit.' : 'Posted.'));
+          const a = box.querySelector('a.ext'); if (a) a.onclick = e => { e.preventDefault(); call('openLink', { url: res.url }).catch(() => {}); };
+        } catch (err) { post.disabled = false; post.textContent = 'Post publicly on GitHub'; box.appendChild(el('div', 'err', esc(err.message))); }
+      };
     };
   }
 

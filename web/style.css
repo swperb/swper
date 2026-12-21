@@ -173,6 +173,7 @@ details.think div { white-space: pre-wrap; border-left: 2px solid var(--line); p
 .card h3, .night h3 { margin: 0 0 4px; font-size: 14px; font-weight: 600; }
 .card p { margin: 2px 0 8px; color: var(--muted); }
 .card textarea, .night textarea, .night input { width: 100%; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; resize: vertical; outline: none; }
+.card textarea.mono { font-family: var(--mono); font-size: 12px; line-height: 1.45; margin-top: 8px; }
 .card textarea:focus, .night textarea:focus, .night input:focus { border-color: var(--line-strong); }
 .night textarea, .night input { margin: 4px 0 8px; }
 .card .actions, .approve .actions, .night .actions { display: flex; gap: 6px; margin-top: 10px; flex-wrap: wrap; }
