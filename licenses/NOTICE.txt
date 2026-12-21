@@ -1,0 +1,17 @@
+swper - a free local AI assistant for your Mac.
+
+What is inside this app:
+- The model: Qwen3.5-9B by the Qwen team (Alibaba Cloud), Apache License 2.0.
+  This copy is a 6-bit GGUF quantization (Q6_K) of the original weights,
+  unchanged otherwise. Original: https://huggingface.co/Qwen/Qwen3.5-9B
+  License: Qwen3.5-9B-LICENSE.txt
+- The quick-start model: Qwen3.5-4B by the Qwen team, Apache License 2.0, a 4-bit
+  GGUF quantization (IQ4_XS), unchanged otherwise. It answers during the first
+  minute while the main model is set up, then is deleted.
+  Original: https://huggingface.co/Qwen/Qwen3.5-4B  License: Qwen3.5-4B-LICENSE.txt
+- The runtime: llama.cpp (llama-server), MIT License. https://github.com/ggml-org/llama.cpp
+  License: llama.cpp-LICENSE.txt
+- The swper app itself (window, interface, assistant loop).
+
+swper runs entirely on this computer. It does not connect to the internet,
+needs no account, and does not collect or send anything.

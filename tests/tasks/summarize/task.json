@@ -1,0 +1,1 @@
+{"kind":"chat","attach":"doc.txt","prompt":"Summarize this document in exactly 3 short bullet points.","expect_bullets":3,"expect_any":["plot","water","$450","seedling"]}

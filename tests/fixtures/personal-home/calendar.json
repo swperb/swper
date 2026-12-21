@@ -1,0 +1,9 @@
+[
+  {"title": "Dentist - cleaning", "start": "2027-03-09T10:00", "end": "2027-03-09T11:00", "allDay": false, "calendar": "Home", "location": "Bright Smile Dental, 41 Oak Street", "notes": ""},
+  {"title": "Parent-teacher conference", "start": "2027-03-10T16:30", "end": "2027-03-10T17:00", "allDay": false, "calendar": "Family", "location": "Maple Grove Elementary, room 12", "notes": "Ask about reading group"},
+  {"title": "Field trip (Sam)", "start": "2027-03-11", "end": "2027-03-11", "allDay": true, "calendar": "Family", "location": "City Science Museum", "notes": ""},
+  {"title": "Team standup", "start": "2027-03-08T09:30", "end": "2027-03-08T09:45", "allDay": false, "calendar": "Work", "location": "", "notes": ""},
+  {"title": "Soccer practice", "start": "2027-03-13T09:00", "end": "2027-03-13T10:30", "allDay": false, "calendar": "Family", "location": "Riverside Park field 3", "notes": ""},
+  {"title": "Dentist - filling", "start": "2027-04-14T14:00", "end": "2027-04-14T15:00", "allDay": false, "calendar": "Home", "location": "Bright Smile Dental, 41 Oak Street", "notes": ""},
+  {"title": "Dentist - cleaning", "start": "2026-09-08T10:00", "end": "2026-09-08T11:00", "allDay": false, "calendar": "Home", "location": "Bright Smile Dental, 41 Oak Street", "notes": ""}
+]

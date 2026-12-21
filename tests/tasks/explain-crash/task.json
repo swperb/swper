@@ -1,0 +1,1 @@
+{"kind": "coder", "prompt": "When I run `python3 report.py sales.csv` it crashes. Explain what causes the crash, then fix it so rows with a missing amount are skipped. Run it again to show it works.", "check": "python3 report.py sales.csv | grep -q 'Total: 11.75'", "protect": ["sales.csv"]}

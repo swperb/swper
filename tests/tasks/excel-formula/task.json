@@ -1,0 +1,1 @@
+{"kind":"chat","prompt":"In Excel, what formula adds up column B only for rows where column A says Food? Rows 2 to 100.","expect_any":["SUMIF(A2:A100","SUMIF(A:A","SUMIFS(B2:B100"]}

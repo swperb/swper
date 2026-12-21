@@ -1,0 +1,1374 @@
+// swper UI. Talks to its host (the Swift shell or the Tauri app) through call(op, args)
+// and to the local model server over 127.0.0.1.
+(function () {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  // Two hosts: the Mac app (Swift, WKWebView) and the desktop app (Rust, Tauri; see desktop/).
+  const mac = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.swper;
+  const tauri = window.__TAURI_INTERNALS__;
+  const bridge = mac || tauri;
+  const call = (op, args = {}) => mac ? mac.postMessage({ op, args })
+    : tauri ? tauri.invoke('swper', { op, args }).catch(e => { throw new Error(typeof e === 'string' ? e : (e && e.message) || String(e)); })
+    : Promise.reject(new Error('Open swper as an app to use this.'));
+
+  const state = { outputs: new Set(), night: null, busy: false, abort: null, attachment: null, project: null, autoRun: false, cfg: null,
+    chatId: '', gmail: { configured: false, connected: false, email: '' }, mailAsked: false };
+  let agent = null;
+
+  // ---------- small helpers ----------
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  // Yes/no questions. In the Tauri app the web view's confirm() says yes without asking, so the
+  // host shows a real dialog ("ask"); the Mac app's web view shows confirm() itself.
+  // Messages too: the Tauri web view's alert() shows nothing, so errors vanished. There the host
+  // shows them as a system dialog ("tell"); nothing waits for it to close, as with alert().
+  if (window.__TAURI_INTERNALS__) window.alert = message => { call('tell', { message: String(message == null ? '' : message) }).catch(() => {}); };
+  // The .swper notes swper wrote itself (by hash), so notes that came with a project are told apart.
+  const NOTES_KEY = 'swper.knownNotes';
+  const notesStore = {
+    known: h => { try { return JSON.parse(localStorage.getItem(NOTES_KEY) || '[]').includes(h); } catch (_) { return false; } },
+    add: h => { try { const a = JSON.parse(localStorage.getItem(NOTES_KEY) || '[]').filter(x => x !== h); a.push(h); localStorage.setItem(NOTES_KEY, JSON.stringify(a.slice(-300))); } catch (_) {} },
+  };
+  async function askYesNo(message, ok = 'OK') {
+    if (window.__TAURI_INTERNALS__) { try { return !!(await call('ask', { message, ok })); } catch (e) { console.error('ask failed', e); return false; } }
+    return confirm(message);
+  }
+  function el(tag, cls, html) { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; }
+  function scrollDown() { const l = $('log'); if (l.scrollHeight - l.scrollTop - l.clientHeight < 200) l.scrollTop = l.scrollHeight; }
+
+  // Minimal Markdown: escape everything first, then add a few safe tags.
+  function md(src) {
+    const blocks = [];
+    let s = String(src).replace(/```[^\n]*\n([\s\S]*?)(```|$)/g, (_, code) => { blocks.push(code.replace(/\n$/, '')); return `\u0000${blocks.length - 1}\u0000`; });
+    // Plain-text math: $10^{22}$ -> 10<sup>22</sup>, \times -> ×  (models sometimes slip into LaTeX)
+    s = s.replace(/\$\$?([^$\n]{1,120}?)\$\$?/g, (m, x) => /[\\^_{}]/.test(x) ? '\u0001' + x + '\u0002' : m);
+    s = esc(s);
+    s = s.replace(/\u0001([^\u0002]*)\u0002/g, (_, x) => x
+      .replace(/\\times/g, '×').replace(/\\cdot/g, '·').replace(/\\approx/g, '≈').replace(/\\le(q)?/g, '≤').replace(/\\ge(q)?/g, '≥')
+      .replace(/\\(text|mathrm)\{([^}]*)\}/g, '$2').replace(/\\,/g, ' ')
+      .replace(/\^\{([^}]*)\}/g, '<sup>$1</sup>').replace(/\^(\w+)/g, '<sup>$1</sup>')
+      .replace(/_\{([^}]*)\}/g, '<sub>$1</sub>').replace(/[{}]/g, ''));
+    const inline = t => t
+      .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/(^|[^\w`>])(\d+)\^(\d{1,3})(?![\w^])/g, '$1$2<sup>$3</sup>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2">$1</a>');
+    const out = [];
+    let list = null, para = [], table = [];
+    const flushPara = () => { if (para.length) { out.push('<p>' + inline(para.join('<br>')) + '</p>'); para = []; } };
+    const flushList = () => { if (list) { out.push(`<${list.t}>` + list.items.map(i => '<li>' + inline(i) + '</li>').join('') + `</${list.t}>`); list = null; } };
+    const flushTable = () => {
+      if (!table.length) return;
+      const rows = table.filter(r => !/^\|?\s*:?-{2,}/.test(r)).map(r => r.replace(/^\||\|$/g, '').split('|').map(c => inline(c.trim())));
+      out.push('<table>' + rows.map((r, i) => '<tr>' + r.map(c => i ? `<td>${c}</td>` : `<th>${c}</th>`).join('') + '</tr>').join('') + '</table>');
+      table = [];
+    };
+    for (const line of s.split('\n')) {
+      let m;
+      if (/^\u0000\d+\u0000$/.test(line.trim())) { flushPara(); flushList(); flushTable(); out.push(line.trim()); continue; }
+      if (/^\s*\|.*\|\s*$/.test(line)) { flushPara(); flushList(); table.push(line.trim()); continue; } else flushTable();
+      if ((m = line.match(/^(#{1,4})\s+(.*)/))) { flushPara(); flushList(); out.push(`<h${m[1].length + 1}>${inline(m[2])}</h${m[1].length + 1}>`); continue; }
+      if ((m = line.match(/^\s*([-*•]|\d+[.)])\s+(.*)/))) {
+        flushPara(); const t = /\d/.test(m[1]) ? 'ol' : 'ul';
+        if (!list || list.t !== t) { flushList(); list = { t, items: [] }; }
+        list.items.push(m[2]); continue;
+      }
+      if (!line.trim()) { flushPara(); flushList(); continue; }
+      if (list && /^\s{2,}/.test(line)) { list.items[list.items.length - 1] += ' ' + line.trim(); continue; }
+      flushList(); para.push(line);
+    }
+    flushPara(); flushList(); flushTable();
+    return out.join('\n').replace(/\u0000(\d+)\u0000/g, (_, i) => `<pre><code>${esc(blocks[+i])}</code></pre>`);
+  }
+
+  // One hunk: trim the common start and end, show what is left.
+  function diffHtml(before, after) {
+    const a = (before || '').split('\n'), b = (after || '').split('\n');
+    let p = 0; while (p < a.length && p < b.length && a[p] === b[p]) p++;
+    let s = 0; while (s < a.length - p && s < b.length - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
+    const ctx = 2, lines = [];
+    for (let i = Math.max(0, p - ctx); i < p; i++) lines.push(`<span>  ${esc(a[i])}</span>`);
+    for (let i = p; i < a.length - s; i++) lines.push(`<span class="del">- ${esc(a[i])}</span>`);
+    for (let i = p; i < b.length - s; i++) lines.push(`<span class="add">+ ${esc(b[i])}</span>`);
+    for (let i = a.length - s; i < Math.min(a.length, a.length - s + ctx); i++) lines.push(`<span>  ${esc(a[i])}</span>`);
+    return `<div class="diff">${lines.slice(0, 400).join('\n')}</div>`;
+  }
+
+  // ---------- rendering a reply ----------
+  // Like a Claude Code transcript: what swper says stays in view, and each run of steps between
+  // two pieces of text folds into one quiet line ("Edited and read app.js +12 −3 ›") that opens
+  // to show every step. Things that need the person (approvals, failures) are shown in full.
+  let cur = null;
+  function startAssistant() {
+    $('welcome').classList.add('hidden');
+    const root = el('div', 'msg assistant');
+    $('log').appendChild(root);
+    cur = { root, group: null, live: null, text: '', thinking: null, counts: { read: 0, change: 0, run: 0 }, edits: [], lastRun: null };
+    return cur;
+  }
+  // The live line at the end of the chat while swper works: what it is doing, and for how long.
+  const working = { node: null, timer: null, start: 0 };
+  function showWorking(text) {
+    if (!working.node) {
+      working.node = el('div', 'working', '<span class="dots"><i></i><i></i><i></i></span><span class="wtext"></span><span class="wtime"></span>');
+      working.start = Date.now(); working.timer = setInterval(tickWorking, 1000);
+    }
+    working.node.querySelector('.wtext').textContent = text;
+    tickWorking();
+    if ($('log').lastChild !== working.node) $('log').appendChild(working.node);   // always last
+    scrollDown();
+  }
+  function tickWorking() {
+    if (!working.node) return;
+    const t = Math.floor((Date.now() - working.start) / 1000);
+    working.node.querySelector('.wtime').textContent = t < 60 ? `${t}s` : `${Math.floor(t / 60)}m ${t % 60}s`;
+  }
+  function hideWorking() { if (working.node) { clearInterval(working.timer); working.node.remove(); working.node = null; } }
+  function thinking(on) { if (on) showWorking('Thinking'); }
+  // The current run of steps, or a new one.
+  function group() {
+    if (!cur.group) {
+      const g = el('details', 'group', '<summary><span class="spin"></span><span class="gtext"></span><span class="gdiff"></span></summary>');
+      g.steps = el('div', 'steps'); g.appendChild(g.steps); g.items = [];
+      cur.root.appendChild(g); cur.group = g;
+    }
+    return cur.group;
+  }
+  const base = p => String(p || '').replace(/\/+$/, '').split('/').pop() || p;
+  // Past tense once a step is done; each kind of step is said once per line.
+  const STEP_KIND = {
+    read_file: 'read', outline: 'read', read_found_file: 'read', edit_file: 'edited', list_files: 'listed',
+    run_command: 'run', search: 'search', find_files: 'find', update_plan: 'plan', ask_user: 'ask', record_decision: 'decision',
+    note: 'note', find_my_files: 'myfiles', calendar_events: 'calendar', search_mail: 'mail', read_mail: 'readmail',
+  };
+  function phrase(kind, items) {
+    const files = [...new Set(items.map(x => base(x.args.path)).filter(Boolean))];
+    const obj = files.length === 1 ? files[0] : plural(files.length, 'file', 'files');
+    const n = items.length;
+    switch (kind) {
+      case 'read': return { verb: 'read', obj };
+      case 'edited': return { verb: 'edited', obj };
+      case 'created': return { verb: 'created', obj };
+      case 'listed': {
+        const dirs = [...new Set(items.map(x => x.args.path && x.args.path !== '.' ? base(x.args.path) : 'the project'))];
+        return { verb: 'listed', obj: dirs.length === 1 ? dirs[0] : plural(dirs.length, 'folder', 'folders') };
+      }
+      case 'run': return { text: n === 1 ? 'ran a command' : `ran ${n} commands` };
+      case 'search': return { text: n === 1 ? 'searched the code' : `searched the code ${n} times` };
+      case 'find': return { text: 'looked for files' };
+      case 'plan': return { text: 'updated the task list' };
+      case 'ask': return { text: 'asked you' };
+      case 'decision': return { text: n === 1 ? 'recorded a decision' : `recorded ${n} decisions` };
+      case 'note': return { text: 'took a note' };
+      case 'myfiles': return { text: 'searched your files' };
+      case 'calendar': return { text: 'checked your calendar' };
+      case 'mail': return { text: 'searched your mail' };
+      case 'readmail': return { text: n === 1 ? 'read an email' : `read ${n} emails` };
+      default: return { text: 'used ' + items[0].name };
+    }
+  }
+  function groupSummary(g) {
+    const kinds = new Map();
+    for (const x of g.items) {
+      const k = x.name === 'write_file' ? (x.created ? 'created' : 'edited') : (STEP_KIND[x.name] || x.name);
+      if (!kinds.has(k)) kinds.set(k, []);
+      kinds.get(k).push(x);
+    }
+    const ps = [...kinds].map(([k, items]) => phrase(k, items));
+    let text;
+    // "Edited and read app.js": file steps on the same file share it.
+    if (ps.length > 1 && ps.every(p => p.verb) && ps.every(p => p.obj === ps[0].obj)) {
+      text = ps.map(p => p.verb).join(', ').replace(/, ([^,]*)$/, ' and $1') + ' ' + ps[0].obj;
+    } else text = ps.map(p => p.text || p.verb + ' ' + p.obj).join(', ');
+    const running = g.items.some(x => !x.done);
+    g.classList.toggle('running', running);
+    g.querySelector('.gtext').textContent = text[0].toUpperCase() + text.slice(1);
+    const adds = g.items.reduce((t, x) => t + (x.adds || 0), 0), dels = g.items.reduce((t, x) => t + (x.dels || 0), 0);
+    g.querySelector('.gdiff').innerHTML = (adds ? `<span class="add">+${adds}</span>` : '') + (dels ? `<span class="del">−${dels}</span>` : '');
+  }
+  // What the working line says during each step.
+  const DOING = {
+    read_file: a => `Reading ${base(a.path)}`, outline: a => `Reading ${base(a.path)}`, read_found_file: a => `Reading ${base(a.path)}`,
+    edit_file: a => `Editing ${base(a.path)}`, write_file: a => `Writing ${base(a.path)}`, list_files: () => 'Looking at the files',
+    find_files: () => 'Finding files', search: a => `Searching for “${a.pattern || ''}”`, run_command: a => `Running ${String(a.command || '').slice(0, 60)}`,
+    update_plan: () => 'Updating the task list', ask_user: () => 'Asking you', record_decision: () => 'Recording a decision', note: () => 'Taking a note',
+    find_my_files: () => 'Searching your files', calendar_events: () => 'Checking your calendar', search_mail: () => 'Searching your mail', read_mail: () => 'Reading an email',
+  };
+  // Lines added and removed by one edit (the same trim as diffHtml).
+  function diffCount(before, after) {
+    if (before == null) return { adds: (after || '').split('\n').length, dels: 0 };
+    const a = before.split('\n'), b = (after || '').split('\n');
+    let p = 0; while (p < a.length && p < b.length && a[p] === b[p]) p++;
+    let s = 0; while (s < a.length - p && s < b.length - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
+    return { adds: b.length - s - p, dels: a.length - s - p };
+  }
+  function plural(n, one, many) { return `${n} ${n === 1 ? one : many}`; }
+  const TOOL_LABEL = {
+    update_plan: a => a.items ? 'update the task list' : 'tick a step',
+    ask_user: a => `ask: ${a.question || ''}`,
+    record_decision: a => `decision: ${a.decision || ''}`,
+    list_files: a => `list ${a.path || '.'}`,
+    read_file: a => `read ${a.path}`,
+    outline: a => `outline ${a.path}`,
+    find_files: a => `find ${a.pattern}`,
+    note: a => `note: ${String(a.text || '').slice(0, 60)}`,
+    search: a => `search “${a.pattern}”`,
+    edit_file: a => `edit ${a.path}`,
+    write_file: a => `write ${a.path}`,
+    run_command: a => `run ${a.command}`,
+    find_my_files: a => `search your files for “${a.query}”`,
+    read_found_file: a => `read ${a.path}`,
+    calendar_events: a => `check your calendar ${a.from}${a.to && a.to !== a.from ? ' to ' + a.to : ''}`,
+    search_mail: a => `search your mail for “${a.query}”${a.days ? ` (last ${a.days} day${a.days == 1 ? '' : 's'})` : ''}`,
+    read_mail: () => 'read an email',
+  };
+
+  function onEvent(e) {
+    if (!cur) return;
+    if (e.type === 'turn_start' || e.type === 'tool' || e.type === 'plan' || e.type === 'done' || e.type === 'token') saveSoon();
+    switch (e.type) {
+      case 'turn_start': thinking(true); break;   // until words or a step arrive
+      case 'reasoning':
+        if (!cur.live && !(cur.group && cur.group.classList.contains('running'))) thinking(true);
+        break;
+      case 'token':
+        showWorking('Writing');
+        if (!cur.live) { cur.live = el('div', 'body'); cur.root.appendChild(cur.live); cur.text = ''; cur.group = null; }
+        cur.text += e.text; cur.live.innerHTML = md(cur.text); scrollDown(); break;
+      case 'tool_start': {
+        // Text before a step stays in view; the step joins the current run of steps.
+        showWorking((DOING[e.name] || (() => 'Working'))(e.args || {})); cur.live = null; cur.text = '';
+        const g = group();
+        const d = el('details', 'tool', `<summary><span>${esc((TOOL_LABEL[e.name] || (() => e.name))(e.args))}</span><span class="st">…</span></summary>`);
+        d.dataset.id = e.id; g.steps.appendChild(d);
+        g.items.push({ id: e.id, name: e.name, args: e.args || {}, done: false });
+        groupSummary(g); scrollDown(); break;
+      }
+      case 'tool': {
+        const g = group();
+        let item = g.items.find(x => x.id === e.id);
+        if (!item) { item = { id: e.id, name: e.name, args: e.args || {} }; g.items.push(item); }
+        item.done = true; item.ok = e.ok;
+        if ((e.name === 'edit_file' || e.name === 'write_file') && e.ok) addOutput(e.args.path);
+        showWorking('Thinking');
+        const d = [...cur.root.querySelectorAll('details.tool')].find(x => x.dataset.id === e.id) || g.steps.appendChild(el('details', 'tool', `<summary><span>${esc(e.name)}</span><span class="st"></span></summary>`));
+        const st = d.querySelector('.st');
+        const declined = e.name === 'run_command' && String(e.result).startsWith('The user declined');
+        st.className = 'st ' + (e.ok ? 'ok' : 'bad');
+        st.textContent = e.name === 'run_command' ? (e.ok ? 'passed' : declined ? 'skipped' : 'failed') : (e.ok ? '' : 'error');
+        const pre = el('pre');
+        if ((e.name === 'edit_file' || e.name === 'write_file') && e.ok) {
+          pre.innerHTML = diffHtml(e.before, e.after);
+          Object.assign(item, diffCount(e.before, e.after), { created: e.before == null });
+          cur.counts.change = new Set([...cur.edits.map(x => x.path), e.args.path]).size;
+          cur.edits.push({ path: e.args.path, before: e.before });
+        } else {
+          pre.textContent = e.result;
+          if ((e.name === 'read_file' || e.name === 'read_found_file' || e.name === 'read_mail') && e.ok) cur.counts.read++;
+          if (e.name === 'run_command' && !declined) {
+            const run = { ok: e.ok, cmd: e.args.command, out: e.result };
+            const isCheck = /\b(test|tests|pytest|unittest|jest|vitest|mocha|spec|check|lint|build|tsc|cargo|go|make|npm|node|python3?\s+[\w./-]+\.py)\b/.test(run.cmd);
+            if (isCheck || !cur.lastRun) cur.lastRun = run;
+          }
+        }
+        d.appendChild(pre); groupSummary(g); break;
+      }
+      case 'plan': {
+        // The task list: one card under the reply, updated in place.
+        const card = planCard(e.items);
+        if (cur.plan) cur.plan.replaceWith(card); else cur.root.after(card);
+        cur.plan = card; scrollDown(); break;
+      }
+      case 'done':
+        if (!cur.live && e.text) { cur.live = el('div', 'body'); cur.live.innerHTML = md(e.text); cur.root.appendChild(cur.live); }
+        finishReply(); break;
+      case 'delivered': onDelivered(e.ids); break;
+      case 'lesson': {
+        const box = el('div', 'notice lesson', '<strong>Lesson saved for next time</strong> (.swper/lessons.md):<ul>' + e.items.map(x => `<li>${esc(x)}</li>`).join('') + '</ul>');
+        cur.root.appendChild(box); scrollDown(); break;
+      }
+      case 'notice':
+        // Once per reply: the same note three times is noise.
+        if (![...cur.root.querySelectorAll(':scope > .notice')].some(n => n.textContent === e.text)) cur.root.appendChild(el('div', 'notice', esc(e.text)));
+        break;
+      case 'mail_empty': if (state.gmail.configured && !state.gmail.connected) state.offerGmailAfter = true; break;
+    }
+  }
+
+  // Stops the spinners: a step that never finished counts as stopped.
+  function settle() {
+    hideWorking();
+    for (const g of cur.root.querySelectorAll('details.group')) {
+      for (const x of g.items) if (!x.done) { x.done = true; x.ok = false; }
+      groupSummary(g);
+    }
+  }
+  // End of a reply: settle the steps, then surface only what needs attention.
+  function finishReply() {
+    settle();
+    if (cur.lastRun && !cur.lastRun.ok) {
+      cur.root.appendChild(el('div', 'attention', `The last check still fails: <code>${esc(cur.lastRun.cmd)}</code>. Open the steps above to see the output.`));
+    }
+    const undoable = cur.edits.filter(x => x.before != null);
+    const created = cur.edits.filter(x => x.before == null).map(x => x.path);
+    if (cur.edits.length) {
+      const bar = el('div', 'changes');
+      const files = [...new Set(cur.edits.map(x => x.path))];
+      bar.appendChild(el('span', '', 'Changed ' + files.map(f => `<code>${esc(f)}</code>`).join(', ')));
+      if (undoable.length) {
+        const btn = el('button', 'btn', 'Undo');
+        const edits = undoable.slice();
+        btn.onclick = async () => {
+          try {
+            const first = new Map();               // earliest "before" per file
+            for (const x of edits) if (!first.has(x.path)) first.set(x.path, x.before);
+            for (const [path, before] of first) await call('write', { path, content: before });
+            btn.textContent = 'Undone'; btn.disabled = true;
+            agent.messages.push({ role: 'user', content: `(Note: I undid your changes to ${[...first.keys()].join(', ')}. Those files are back to how they were.)` });
+            agent.messages.push({ role: 'assistant', content: 'Understood, those changes are undone.' });
+            if (created.length) bar.appendChild(el('span', 'hint', ` New files were kept: ${esc(created.join(', '))}`));
+          } catch (err) { btn.textContent = 'Could not undo: ' + err.message; }
+        };
+        bar.appendChild(btn);
+      }
+      cur.root.appendChild(bar);
+    }
+    if (state.offerGmailAfter) {
+      state.offerGmailAfter = false;
+      if (!state.mailAsked) { state.mailAsked = true; gmailCard(cur.root, { after: true }); }
+    }
+    scrollDown();
+  }
+
+  // Asks the user before a command runs. After swper has read the person's own files or mail
+  // (o.untrusted), it always asks, for edits too, even with "Run commands without asking".
+  function approve(cmd, o = {}) {
+    if (state.autoRun && !o.untrusted) return Promise.resolve(true);
+    return new Promise(resolve => {
+      const where = state.project ? ` in <strong>${esc(state.project.name)}</strong>` : '';
+      const why = o.untrusted ? '<div class="hint">It read your files or mail in this chat, so it asks first.</div>' : '';
+      const verb = o.kind && o.kind !== 'run_command' ? 'do this' : 'run this';
+      const box = el('div', 'approve', `<div>swper wants to ${verb}${where}:</div><pre>${esc(cmd)}</pre>${why}`);
+      const row = el('div', 'actions');
+      const done = (v, always) => { if (always) { state.autoRun = true; $('autoRun').checked = true; } box.querySelectorAll('button').forEach(b => b.disabled = true); box.classList.add('hidden'); resolve(v); };
+      const yes = el('button', 'btn primary', 'Run it'); yes.onclick = () => done(true);
+      const all = el('button', 'btn', 'Always run in this project'); all.onclick = () => done(true, true);
+      const no = el('button', 'btn', "Don't run"); no.onclick = () => done(false);
+      if (o.untrusted) { yes.textContent = 'Allow once'; no.textContent = "Don't allow"; row.append(yes, no); }
+      else row.append(yes, all, no);
+      box.appendChild(row);
+      cur.root.appendChild(box); scrollDown(); yes.focus();
+    });
+  }
+
+  // swper asks the person to choose (ask_user): a card with the options, plus a box for another answer.
+  function ask(question, options) {
+    return new Promise(resolve => {
+      const box = el('div', 'card ask', `<h3>${esc(question)}</h3>`);
+      const row = el('div', 'actions');
+      const done = v => { state.pendingAsk = null; box.querySelectorAll('button,textarea').forEach(b => b.disabled = true); row.remove(); other.remove(); box.appendChild(el('p', 'answered', 'You chose: ' + esc(v))); box.classList.add('done'); saveSoon(); resolve(v); };
+      options.forEach((o, i) => { const b = el('button', i ? 'btn' : 'btn primary', esc(o)); b.onclick = () => done(o); row.appendChild(b); });
+      const other = el('div', 'other');
+      const ta = el('textarea'); ta.rows = 2; ta.placeholder = 'Or type another answer…';
+      const go = el('button', 'btn', 'Send answer'); go.onclick = () => { if (ta.value.trim()) done(ta.value.trim()); };
+      ta.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); go.click(); } };
+      other.append(ta, go);
+      box.append(row, other);
+      (cur ? cur.root : $('log')).appendChild(box); scrollDown();
+      state.pendingAsk = done;   // a message typed in the main box answers the question
+    });
+  }
+
+  // ---------- sending ----------
+  async function send(text, o = {}) {
+    text = text.trim();
+    if (!text) return;
+    if (state.pendingAsk) { state.pendingAsk(text); $('input').value = ''; autosize(); return; }
+    // While swper works on a reply, a new message waits in the queue and joins at its next step.
+    if (state.busy && !state.night && agent && !state.attachment && !state.cardWaiting) return queueMessage(text);
+    if (state.busy || state.cardWaiting) return;
+    // Typing a new message instead of picking Resume or Retry counts as Dismiss.
+    if (state.interrupted && state.interrupted.dismiss) state.interrupted.dismiss();
+    // Working on code from plain chat ("clone the repo", "build swper with swper"): offer to open a
+    // project folder first, once per chat. Opening one sends the question there instead.
+    if (!state.project && !state.projectAsked && !state.attachment && SwperAgent.wantsProject(text)) {
+      state.projectAsked = true;
+      state.cardWaiting = true;
+      try { await projectCard(); } finally { state.cardWaiting = false; }
+      if (state.busy) return;
+    }
+    let full = text, label = '';
+    if (state.attachment) {
+      const a = state.attachment;
+      full = SwperAgent.attachedMessage(a.name, a.text, text);
+      agent.untrusted = true;   // a document is written by others: edits and commands ask first
+      label = 'Attached: ' + a.name; clearAttachment();
+    }
+    $('welcome').classList.add('hidden');
+    if (o.note) $('log').appendChild(el('div', 'notice', esc(o.note)));   // swper's own message (Resume), not the person's
+    else {
+      const u = el('div', 'msg user');
+      if (label) u.appendChild(el('div', 'attachname', esc(label)));
+      u.appendChild(el('div', 'bubble', esc(text)));
+      $('log').appendChild(u);
+    }
+    $('input').value = ''; autosize();
+    startAssistant();
+    setBusy(true);
+    // A question about their mail, with Gmail not connected yet: offer it first, once per chat.
+    if (!state.project && state.gmail.configured && !state.gmail.connected && !state.mailAsked && !gmailDeclined() && SwperAgent.wantsMail(text)) {
+      state.mailAsked = true;
+      await gmailCard($('log'), { before: true, beforeNode: cur.root });
+    }
+    state.abort = new AbortController();
+    agent.think = !!state.project;   // think for code, answer directly for chat
+    if (state.switching) { cur.root.appendChild(el('div', 'notice', 'One moment…')); await state.switching; }
+    let failed = false;
+    try { await agent.send(full, { signal: state.abort.signal }); }
+    catch (err) {
+      failed = true;
+      if (state.abort.signal.aborted) cur.root.appendChild(el('div', 'notice', 'Stopped.'));
+      else cur.root.appendChild(el('div', 'err', 'Something went wrong: ' + esc(err.message)));
+      // keep the conversation valid for the next turn
+      const last = agent.messages[agent.messages.length - 1];
+      if (last && last.tool_calls) {
+        const answered = new Set(agent.messages.filter(m => m.role === 'tool').map(m => m.tool_call_id));
+        for (const c of last.tool_calls) if (!answered.has(c.id)) agent.messages.push({ role: 'tool', tool_call_id: c.id, content: '(stopped by the user)' });
+      }
+      if (agent.messages[agent.messages.length - 1].role !== 'assistant') agent.messages.push({ role: 'assistant', content: '(stopped)' });
+      settle();
+    }
+    saveTranscript();
+    setBusy(false);
+    afterReply(failed);
+    $('input').focus();
+    maybeSwitchModel();
+  }
+  // ---------- the message queue ----------
+  // Each queued message shows under the reply with a Remove button until swper reads it.
+  const queued = new Map();   // id -> { text, node }
+  function queueMessage(text) {
+    const id = agent.queue(text);
+    const u = el('div', 'msg user queued');
+    u.appendChild(el('div', 'bubble', esc(text)));
+    const meta = el('div', 'qmeta', 'Queued: swper reads it at its next step. ');
+    const rm = el('button', 'linkbtn', 'Remove');
+    rm.onclick = () => { if (agent.unqueue(id)) { u.remove(); queued.delete(id); saveSoon(); } };
+    meta.appendChild(rm); u.appendChild(meta);
+    $('log').appendChild(u);
+    queued.set(id, { text, node: u });
+    $('input').value = ''; autosize(); scrollDown(); saveSoon();
+  }
+  // swper has read them: they become ordinary messages, and its reply carries on below them.
+  function onDelivered(ids) {
+    if (cur) finishReply();
+    for (const id of ids) {
+      const q = queued.get(id); if (!q) continue;
+      q.node.classList.remove('queued'); const m = q.node.querySelector('.qmeta'); if (m) m.remove();
+      $('log').appendChild(q.node);   // keep the order: after what swper wrote before reading it
+      queued.delete(id);
+    }
+    const plan = cur && cur.plan;
+    startAssistant();
+    if (plan) { cur.root.after(plan); cur.plan = plan; }
+    scrollDown();
+  }
+  // After a reply ends (finished, stopped, failed): what's still queued. After a stop or a failure
+  // it goes back into the message box; otherwise it is sent as the next message.
+  // The model's name in the status row and the sidebar.
+  function showModel() {
+    const c = state.cfg || {};
+    const name = String(c.model || '').replace(/^Qwen_/, '').replace(/-Q\d.*$/, '').replace(/-/g, ' ');
+    $('srModel').textContent = name; $('footModel').textContent = name + (c.quick ? ' (fast start)' : '');
+    $('modelDot').classList.toggle('on', !!c.running || !!c.port);
+    // What the machine indexer chose for this computer, and why (hover for the reasons).
+    const m = c.machine, hint = $('machineHint');
+    if (hint && m && m.model) {
+      const quant = (String(m.model).match(/-(I?Q\d\w*)\.gguf$/) || [])[1];
+      const speed = m.measured && m.measured.writePerSecond ? `${Math.round(m.measured.writePerSecond)} tok/s` : '';
+      hint.textContent = [quant, m.context ? `${Math.round(m.context / 1024)}K` : '', speed].filter(Boolean).join(' · ') || 'this computer';
+      hint.title = ['How swper set itself up for this computer:', ...(m.reasons || [])].join('\n');
+    }
+  }
+  function afterReply(stopped) {
+    refreshProjectInfo();
+    const left = agent.inbox.splice(0);
+    for (const x of left) { const q = queued.get(x.id); if (q) q.node.remove(); queued.delete(x.id); }
+    if (!left.length) return;
+    const text = left.map(x => x.text).join('\n\n');
+    if (stopped) { $('input').value = text + ($('input').value ? '\n\n' + $('input').value : ''); autosize(); }
+    else setTimeout(() => send(text), 0);
+  }
+
+  function setBusy(b) {
+    // While working, Stop shows beside Send: a message sent then is queued (see queueMessage).
+    state.busy = b; $('stop').classList.toggle('hidden', !b);
+    $('input').placeholder = b ? 'Send a message: swper reads it at its next step…' : (state.project ? 'Ask about the code, paste an error, or describe a change…' : 'Ask anything…');
+    saveChat().then(() => renderRecents());   // working / not working, right away; Recents shows the chat
+    // Live editing: the app holds reloads and restarts while swper is working (see swperBeforeReload).
+    if (state.cfg && state.cfg.dev) call('devBusy', { busy: b || !!state.night }).catch(() => {});
+  }
+
+  function clearAttachment() { state.attachment = null; $('attachment').classList.add('hidden'); $('attachment').innerHTML = ''; }
+  function autosize() { const t = $('input'); t.style.height = 'auto'; t.style.height = Math.min(200, t.scrollHeight) + 'px'; }
+
+  function newChat() {
+    if (state.busy || !agent) return;
+    agent.reset(state.project ? 'coder' : 'chat', state.project ? state.project.name : '');
+    state.interrupted = null; queued.clear();
+    state.chatId = SwperAgent.chatId(); state.mailAsked = false; state.offerGmailAfter = false; state.projectAsked = false;
+    $('chatId').textContent = state.chatId;
+    state.outputs = new Set(); renderOutputs(); hideWorking();
+    [...$('log').children].forEach(n => { if (n.id !== 'welcome') n.remove(); });   // messages, notices and cards
+    $('welcome').classList.remove('hidden');
+    $('welcome').querySelector('h1').textContent = state.project ? `Working in ${state.project.name}. What should we do?` : 'What can I help with?';
+    $('input').placeholder = state.project ? 'Ask about the code, paste an error, or describe a change…' : 'Ask anything…';
+    saveChat();   // a new chat replaces the saved one
+    if (typeof renderRecents === 'function') renderRecents(false);
+  }
+
+  // ---------- startup ----------
+  async function boot() {
+    document.body.classList.add('loading');
+    if (!bridge) { $('bootMsg').textContent = 'This page is part of the swper app. Open swper to use it.'; return; }
+    // First launch: the shell copies the model out of the disk image; show where it is.
+    for (;;) {
+      const st = await call('status');
+      if (st.phase === 'ready') break;
+      if (st.phase === 'failed') return bootFail(st.message, st.detail);
+      const copying = st.phase === 'copying' || st.phase === 'downloading';
+      $('bootProgress').classList.toggle('hidden', !copying);
+      $('bootHint').classList.toggle('hidden', st.phase !== 'checking');
+      if (copying) {
+        const pct = Math.floor(st.progress * 100);
+        $('bootMsg').textContent = `Setting up swper. This happens only once. ${pct}%`;
+        $('bootBar').style.width = pct + '%';
+        $('bootNote').textContent = st.phase === 'downloading'
+          ? 'Downloading the AI model (about 8 GB) and checking it. Nothing about you is sent. After this, swper works offline.'
+          : 'Copying the AI model onto this computer and checking it. Nothing is downloaded.';
+      } else if (st.phase === 'waiting') {
+        $('bootMsg').textContent = st.message;
+      }
+      await new Promise(r => setTimeout(r, copying ? 250 : 500));
+    }
+    $('bootProgress').classList.add('hidden');
+    $('bootHint').classList.remove('hidden');
+    $('bootMsg').textContent = 'Starting up…';
+    state.cfg = await call('config');
+    showModel();
+    // The Tauri app on a Mac draws its own title bar (the window buttons sit over the sidebar).
+    if (state.cfg.host === 'tauri' && state.cfg.os === 'macos') document.body.classList.add('overlay-titlebar');
+    const base = `http://127.0.0.1:${state.cfg.port}`;
+    const t0 = Date.now();
+    for (;;) {
+      try { const r = await fetch(base + '/health'); if (r.ok) break; } catch (_) {}
+      if (Date.now() - t0 > 180000) return bootFail('swper\'s AI engine is taking too long to start. Opening swper again often helps; if it doesn\'t, report it and we\'ll fix it.', 'No answer from the model server after 3 minutes. Its log: ' + state.cfg.log);
+      $('bootMsg').textContent = 'Loading the model into memory…';
+      await new Promise(r => setTimeout(r, 500));
+    }
+    // The indexer measures speed just after the model loads; show it once it's in.
+    setTimeout(async () => { try { state.cfg.machine = (await call('config')).machine; showModel(); } catch (_) {} }, 20000);
+    const personal = {
+      findMyFiles: (query, type, limit) => call('findMyFiles', { query, type, limit }),
+      readFoundFile: path => call('readFoundFile', { path }),
+      calendar: (from, to, query) => call('calendar', { from, to, query }),
+      searchMail: (query, limit, days) => call('searchMail', { query, limit, days: days || 0 }),
+      readMail: id => call('readMail', { id }),
+    };
+    const tools = {
+      list: (path, depth) => call('list', { path, depth }),
+      read: path => call('read', { path }),
+      write: (path, content) => call('write', { path, content }),
+      search: (pattern, path, o = {}) => call('search', { pattern, path, glob: o.glob || '', ignoreCase: !!o.ignoreCase }),
+      find: (pattern, path) => call('find', { pattern, path }),
+      git: (command, args) => call('git', { command, args }),
+      run: (command, timeout) => call('run', { command, timeout }),
+    };
+    state.base = base;
+    state.tools = tools;
+    state.recover = async () => {
+      await call('restartModel');
+      const t0 = Date.now();
+      for (;;) {
+        try { const r = await fetch(state.base + '/health'); if (r.ok) return; } catch (_) {}
+        if (Date.now() - t0 > 180000) throw new Error('The model did not come back after a restart. Quit and reopen swper.');
+        await new Promise(r => setTimeout(r, 500));
+      }
+    };
+    await refreshConnections();
+    agent = new SwperAgent.Agent({ baseUrl: base, apiKey: state.cfg.key, tools, personal, approve, ask, onEvent, contextTokens: state.cfg.context, recover: state.recover, memoryStore: notesStore });
+    $('boot').classList.add('hidden');
+    document.body.classList.remove('loading');
+    if (!(await restoreChat())) newChat();   // picks chat or project mode from whatever is open
+    renderRecents();
+    $('input').focus();
+    if (state.cfg.quick) watchUpgrade();
+  }
+
+  // ---------- fast start ----------
+  // On the first launch a small model answers while the full one copies in the background.
+  // The status line shows the copy quietly; the switch happens between turns, never mid-answer.
+  const STATUS = 'Works offline · nothing you type leaves this computer';
+  async function watchUpgrade() {
+    for (;;) {
+      let st;
+      try { st = await call('status'); } catch (_) { return; }
+      const u = st.upgrade || {};
+      if (u.phase === 'copying' || u.phase === 'downloading') $('status').textContent = `${STATUS} · finishing setup ${Math.floor(u.progress * 100)}%`;
+      else if (u.phase === 'waiting' || u.phase === 'failed') $('status').textContent = u.message;
+      else if (u.phase === 'ready') { state.upgradeReady = true; maybeSwitchModel(); return; }
+      await new Promise(r => setTimeout(r, 1000));
+    }
+  }
+  window.swperUpgradeReady = () => { if (state.cfg && state.cfg.quick) { state.upgradeReady = true; maybeSwitchModel(); } };
+  function maybeSwitchModel() {
+    if (!state.upgradeReady || state.busy || state.switching) return;
+    state.upgradeReady = false;
+    state.switching = (async () => {
+      try {
+        const cfg = await call('switchModel');
+        state.cfg = cfg; showModel();
+        state.base = agent.baseUrl = `http://127.0.0.1:${cfg.port}`;
+        agent.apiKey = cfg.key;
+        agent.contextTokens = cfg.context;
+        $('status').textContent = STATUS;
+      } catch (err) {
+        $('status').textContent = STATUS;   // keep answering with the small model
+        console.error(err);
+      } finally { state.switching = null; }
+    })();
+  }
+  // Start-up failed: plain words, a Details fold with the technical text, and one button that
+  // saves a report and opens a filled-in issue in the browser (the person reviews it and submits).
+  function bootFail(msg, detail = '') {
+    $('boot').classList.add('error'); $('bootProgress').classList.add('hidden'); $('bootHint').classList.add('hidden');
+    $('bootMsg').textContent = msg;
+    $('bootReport').classList.remove('hidden');
+    $('bootDetail').textContent = detail || '(no more detail)';
+    const btn = $('bootReportBtn'), note = $('bootReportNote');
+    btn.onclick = async () => {
+      btn.disabled = true; note.textContent = 'Saving a report…';
+      try {
+        const r = await call('reportStartup', { message: msg, detail });
+        note.textContent = r.opened
+          ? `Your browser has a new issue ready, with what happened and this computer's details filled in. Check it, then press Submit. The full report (no chats or personal files) is saved as ${r.path}: drag it into the issue to help us fix it faster.`
+          : `Saved a report as ${r.path}. Send it to whoever gave you swper.`;
+      } catch (e) { note.textContent = 'Couldn\'t save the report: ' + e.message; btn.disabled = false; }
+    };
+  }
+
+  // ---------- connections: Gmail ----------
+  // swper signs in to Google only when the person clicks Connect; the shell does the sign-in in
+  // their browser and keeps the token in the Keychain. Read-only (gmail.readonly).
+  const DECLINED_KEY = 'swper.gmail.notNow';
+  function gmailDeclined() { try { return localStorage.getItem(DECLINED_KEY) === '1'; } catch (_) { return false; } }
+  function setGmailDeclined(v) { try { v ? localStorage.setItem(DECLINED_KEY, '1') : localStorage.removeItem(DECLINED_KEY); } catch (_) {} }
+
+  async function refreshConnections() {
+    try { const c = await call('connections'); state.gmail = c.gmail || state.gmail; } catch (_) {}
+    const g = state.gmail;
+    // Gmail needs a Google sign-in built into this copy (SWPER_GOOGLE_CLIENT_ID). Without one it can't
+    // work at all, so the connector isn't shown or offered; a connected account still shows, to disconnect.
+    $('connectorsBox').classList.toggle('hidden', !g.configured && !g.connected);
+    $('gmailState').textContent = g.connected ? (g.email || 'Connected') : 'Not connected';
+    $('gmailState').title = g.connected ? 'Read-only. swper can search and read your Gmail, never send, delete or change it.' : '';
+    $('gmailBtn').textContent = g.connected ? 'Disconnect' : 'Connect Gmail';
+  }
+
+  // Runs the sign-in. Resolves true once connected.
+  async function connectGmail(statusEl) {
+    if (statusEl) statusEl.textContent = 'Finish signing in to Google in your browser…';
+    try {
+      const st = await call('connectGmail');
+      state.gmail = st; setGmailDeclined(false); await refreshConnections();
+      if (statusEl) statusEl.textContent = `Connected${st.email ? ' as ' + st.email : ''}. swper can read your Gmail; it can't send, delete or change anything.`;
+      return true;
+    } catch (err) {
+      if (statusEl) statusEl.textContent = err.message;
+      return false;
+    }
+  }
+
+  // The "Open project folder" card, shown ahead of a question about working on code.
+  function projectCard() {
+    return new Promise(resolve => {
+      $('welcome').classList.add('hidden');
+      const box = el('div', 'card');
+      box.innerHTML = `<h3>Work on code in a folder?</h3>
+        <p>In plain chat swper can't see or change files. Open a project folder and swper can read the code, change it and run commands there, asking you before each command.</p>
+        <div class="hint">For swper's own code, open your copy of the swper repository (to get one: <code>git clone https://github.com/swperb/swper.git</code> in Terminal). Your question goes to the project when it opens.</div>`;
+      const row = el('div', 'actions');
+      const done = () => { row.remove(); box.classList.add('done'); resolve(); };
+      const open = el('button', 'btn primary', 'Open project folder…');
+      const no = el('button', 'btn', 'Just answer');
+      open.onclick = async () => { if (await openProjectFolder()) done(); };
+      no.onclick = done;
+      row.append(open, no); box.appendChild(row);
+      $('log').appendChild(box); scrollDown(); open.focus();
+    });
+  }
+
+  // The "Connect Gmail" card. before: shown ahead of a mail question; the question waits for the
+  // person's choice, then goes on (with Gmail if they connected it). after: shown when a search found nothing.
+  function gmailCard(where, o = {}) {
+    return new Promise(resolve => {
+      const g = state.gmail;
+      const box = el('div', 'card');
+      const lead = o.after ? 'Nothing turned up in Apple Mail. If your mail is in Gmail, connect it and ask again.'
+        : 'This looks like a question about your email. swper can look in your Gmail if you connect it.';
+      box.innerHTML = `<h3>Connect Gmail?</h3><p>${esc(lead)}</p>
+        <div class="hint">You sign in to Google in your browser. swper gets read-only access: it can search and read mail, never send, delete or change it.
+        Your mail is read over the internet from Google; what you ask and the answers stay on this computer.</div>
+        <div class="hint">Gmail is a preview: until Google finishes reviewing swper, only a limited number of people can connect it.
+        If Google says the app isn't verified or can't take more users, use Apple Mail for now.</div>`;
+      const status = el('div', 'hint');
+      const row = el('div', 'actions');
+      const done = v => { row.remove(); box.classList.add('done'); resolve(v); };
+      if (!g.configured) {
+        status.textContent = "This copy of swper has no Google sign-in set up yet (SWPER_GOOGLE_CLIENT_ID), so it will look in Apple Mail.";
+        const ok = el('button', 'btn', 'OK'); ok.onclick = () => done(false); row.append(ok);
+      } else {
+        const yes = el('button', 'btn primary', 'Connect Gmail');
+        const no = el('button', 'btn', o.after ? 'Not now' : 'Not now, use Apple Mail');
+        const never = el('button', 'btn', "Don't ask again");
+        let waiting = false;
+        yes.onclick = async () => {
+          if (waiting) return;
+          waiting = true; yes.disabled = true; no.textContent = 'Cancel';
+          const ok = await connectGmail(status);
+          waiting = false;
+          if (ok) { done(true); if (o.after && agent) agent.messages.push({ role: 'user', content: '(Note: I connected my Gmail. Search it when I ask about mail.)' }, { role: 'assistant', content: 'Got it, I will search your Gmail.' }); }
+          else { yes.disabled = false; no.textContent = o.after ? 'Not now' : 'Not now, use Apple Mail'; }
+        };
+        no.onclick = () => { if (waiting) { call('cancelConnect'); return; } done(false); };
+        never.onclick = () => { setGmailDeclined(true); done(false); };
+        row.append(yes, no, never);
+      }
+      box.append(status, row);
+      if (o.beforeNode) where.insertBefore(box, o.beforeNode); else where.appendChild(box);
+      scrollDown();
+    });
+  }
+
+  $('gmailBtn').onclick = async () => {
+    if (state.gmail.connected) {
+      if (!(await askYesNo('Disconnect Gmail? swper will stop reading it and Google will forget swper\'s access.', 'Disconnect'))) return;
+      state.gmail = await call('disconnectGmail').catch(err => { alert(err.message); return state.gmail; });
+      return refreshConnections();
+    }
+    if (!state.gmail.configured) return alert("This copy of swper has no Google sign-in set up. Whoever built it needs to set SWPER_GOOGLE_CLIENT_ID (see the README).");
+    $('gmailBtn').textContent = 'Waiting for Google…';
+    const ok = await connectGmail(null);
+    if (!ok) alert('Gmail wasn\'t connected.');
+    refreshConnections();
+  };
+
+  // ---------- export a chat, report a problem ----------
+  // Every chat has an id (shown in the sidebar). Exports and reports carry it, so a report and its
+  // saved chat can be matched later. Nothing is sent anywhere: export saves a file; report saves
+  // the chat on this Mac, shows it in Finder, and opens a new GitHub issue with only the id, the
+  // app details and what the person wrote. They decide whether to attach the chat.
+  function chatMeta(note) {
+    const c = state.cfg || {};
+    return { id: state.chatId, when: new Date().toLocaleString(), version: c.version, model: c.model, context: c.context,
+      mode: state.project ? 'project' : 'chat', os: c.os, memoryGB: c.memoryGB,
+      gmail: state.gmail.connected ? 'connected' : 'not connected', note };
+  }
+  // Every chat's full transcript is written to disk after each reply (finished, stopped or
+  // failed), one file per chat: ~/Library/Application Support/swper/chat/transcripts/<chat id>.md.
+  // Other swper copies, the lessons step and developers read it there; no save dialog needed.
+  function saveTranscript() {
+    if (!agent || agent.messages.length < 2) return;
+    call('saveTranscript', { id: state.chatId, content: SwperAgent.exportChat(agent.messages, chatMeta()) }).catch(() => {});
+  }
+
+  async function exportChat() {
+    if (!agent) return;
+    try {
+      const path = await call('exportChat', { name: state.chatId + '.md', content: SwperAgent.exportChat(agent.messages, chatMeta()) });
+      if (path) flash(`Saved ${path.split('/').pop()}`);
+    } catch (err) { alert('Could not export: ' + err.message); }
+  }
+  function flash(text) { const s = $('status'); s.textContent = text; clearTimeout(flash.t); flash.t = setTimeout(() => { s.textContent = STATUS; }, 4000); }
+  async function copyChatId() { try { await call('copyText', { text: state.chatId }); flash(`Copied chat ID ${state.chatId}`); } catch (_) {} }
+
+  function reportCard() {
+    if (!agent || $('log').querySelector('.card.report:not(.done)')) return;
+    $('welcome').classList.add('hidden');
+    const c = state.cfg || {};
+    const box = el('div', 'card report', `<h3>Report a problem with this chat</h3>
+      <div class="hint">Chat ID <code>${esc(state.chatId)}</code></div>
+      <textarea rows="3" placeholder="What went wrong, or what did you expect?"></textarea>
+      <div class="hint">swper saves this chat on your computer and shows the file${c.canReport ? ', then opens a new issue in your browser with the chat ID filled in. Drag the file into the issue if you\'re happy to share it: it may contain your email or files' : '. This copy has no issue page set (SWPER_ISSUES_URL), so send the file and chat ID to whoever builds it'}.</div>`);
+    const row = el('div', 'actions');
+    const go = el('button', 'btn primary', c.canReport ? 'Save chat and open issue' : 'Save chat');
+    const cancel = el('button', 'btn', 'Cancel');
+    row.append(go, cancel); box.appendChild(row);
+    $('log').appendChild(box); scrollDown(); box.querySelector('textarea').focus();
+    cancel.onclick = () => box.remove();
+    go.onclick = async () => {
+      const note = box.querySelector('textarea').value.trim();
+      const name = state.chatId + '.md';
+      try {
+        const path = await call('saveReport', { name, content: SwperAgent.exportChat(agent.messages, chatMeta(note)) });
+        let msg = `Saved as ${path.replace(/^\/Users\/[^/]+/, '~')}.`;
+        if (c.canReport) {
+          const title = `[${state.chatId}] ${note.split('\n')[0].slice(0, 80) || 'Problem in a chat'}`;
+          const body = [`**Chat ID:** \`${state.chatId}\``, `**swper:** ${c.version || '?'} · ${c.model || '?'} · ${state.project ? 'project' : 'chat'} mode · Gmail ${state.gmail.connected ? 'connected' : 'not connected'}`,
+            `**Computer:** ${c.os || '?'} · ${c.memoryGB || '?'} GB`, '', '### What went wrong', '', note || '(not described)', '',
+            '### Chat', '', `Saved on the reporter's computer as \`${name}\`. Drag it here to attach it (check it first: it can contain personal email or files).`].join('\n');
+          await call('openIssue', { title, body });
+          msg += ' The issue is open in your browser: drag the file in, then submit.';
+        }
+        row.remove(); box.classList.add('done'); box.querySelector('textarea').disabled = true;
+        box.appendChild(el('div', 'hint', esc(msg)));
+      } catch (err) { box.appendChild(el('div', 'err', esc(err.message))); }
+    };
+  }
+
+  window.swperMenu = what => {
+    if (what === 'new') newChat();
+    else if (what === 'export') exportChat();
+    else if (what === 'copyId') copyChatId();
+    else if (what === 'report') reportCard();
+    else if (what === 'connections') { document.body.classList.remove('panel-off'); $('gmailBtn').focus(); }
+    else if (what === 'open') $('openProject').click();
+    else if (what === 'panel') $('panelToggle').click();
+  };
+  // The same shortcuts where there is no menu bar (Windows, Linux): Ctrl+N, Ctrl+O, Ctrl+Shift+E, Ctrl+.
+  document.addEventListener('keydown', e => {
+    if (!state.cfg || state.cfg.os === 'macos' || !e.ctrlKey || e.altKey || e.metaKey) return;
+    const k = e.key.toLowerCase();
+    const what = !e.shiftKey && k === 'n' ? 'new' : !e.shiftKey && k === 'o' ? 'open' : e.shiftKey && k === 'e' ? 'export' : k === '.' ? 'panel' : '';
+    if (what) { e.preventDefault(); window.swperMenu(what); }
+  });
+  $('copyChatId').onclick = () => { closeMenu(); copyChatId(); };
+  $('exportChat').onclick = () => { closeMenu(); exportChat(); };
+  $('reportChat').onclick = () => { closeMenu(); reportCard(); };
+  $('deleteChat').onclick = () => {
+    closeMenu();
+    if (!agent.messages.some(m => m.role === 'user')) return newChat();
+    deletePastChat({ id: state.chatId, title: chatTitle(agent.messages) });
+  };
+  // The chat's menu (…) in the title bar.
+  const closeMenu = () => $('chatMenu').classList.add('hidden');
+  $('chatMenuBtn').onclick = e => { e.stopPropagation(); $('chatMenu').classList.toggle('hidden'); };
+  document.addEventListener('click', e => { if (!$('chatMenu').contains(e.target)) closeMenu(); });
+  // Links in replies and documents open in the browser, after a yes that shows the whole address
+  // (link text can say anything). In the Tauri app the host also keeps this window on swper's page.
+  document.addEventListener('click', async e => {
+    const a = e.target.closest && e.target.closest('a[href]');
+    if (!a || !window.__TAURI_INTERNALS__) return;
+    const url = a.getAttribute('href') || '';
+    if (!/^https?:\/\//i.test(url)) return;
+    e.preventDefault();
+    if (!(await askYesNo('Open this address in your browser?\n\n' + url, 'Open'))) return;
+    call('openLink', { url }).catch(err => alert(err.message));
+  });
+  // The side panel (environment, outputs, changes); its state is remembered.
+  const setPanel = on => { document.body.classList.toggle('panel-off', !on); try { localStorage.setItem('swperPanel', on ? '1' : '0'); } catch (_) {} };
+  setPanel((() => { try { return localStorage.getItem('swperPanel') !== '0'; } catch (_) { return true; } })());
+  $('panelToggle').onclick = () => setPanel(document.body.classList.contains('panel-off'));
+
+  // ---------- updates ----------
+  // The shell checks, downloads and verifies; the page only shows the banner and asks to relaunch.
+  window.swperUpdate = u => {
+    const b = $('update'), t = $('updateText');
+    if (!u || !u.state) return;
+    b.classList.remove('busy');
+    if (u.state === 'ready') { t.textContent = `Relaunch to update${u.version ? ' to ' + u.version : ''}`; b.title = u.notes || ''; b.classList.remove('hidden'); }
+    else if (u.state === 'installing') { t.textContent = 'Installing update…'; b.classList.add('busy'); b.classList.remove('hidden'); }
+    else if (u.state === 'failed' && /Relaunch to retry/.test(u.message || '')) { t.textContent = 'Relaunch to retry update'; b.title = u.message; b.classList.remove('hidden'); }
+    else b.classList.add('hidden');
+  };
+  $('update').onclick = async () => {
+    if ($('update').classList.contains('busy')) return;
+    const t = $('updateText').textContent;
+    if (/retry/.test(t)) { $('updateText').textContent = 'Checking…'; $('update').classList.add('busy'); return call('checkForUpdates'); }
+    if (state.busy && !(await askYesNo('swper is still answering. Relaunch now and stop it?', 'Relaunch'))) return;
+    call('relaunchToUpdate');
+  };
+  call('updateStatus').then(window.swperUpdate).catch(() => {});
+
+  // ---------- wiring ----------
+  $('send').onclick = () => send($('input').value);
+  $('stop').onclick = () => state.abort && state.abort.abort();
+  $('input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send($('input').value); } });
+  $('input').addEventListener('input', () => { autosize(); saveSoon(); });
+  $('newChat').onclick = newChat;
+  document.querySelectorAll('.idea').forEach(b => b.onclick = () => { $('input').value = b.dataset.p; autosize(); $('input').focus(); });
+  function showProject(r) {
+    state.project = r;
+    $('projectName').textContent = r.name; $('projectName').title = r.path;
+    $('projectBox').classList.remove('hidden');
+    $('overnight').classList.remove('hidden');
+    $('srProjectName').textContent = r.name; $('srProject').title = r.path; $('srProject').classList.remove('hidden');
+    refreshProjectInfo();
+  }
+  function projectClosed() {
+    state.project = null;
+    for (const id of ['projectBox', 'overnight', 'srProject', 'srBranch', 'pBranch', 'changesBox', 'improveBox']) $(id).classList.add('hidden');
+  }
+  // The branch and the uncommitted changes in the project (git), for the status row and the panel.
+  async function refreshProjectInfo() {
+    if (!state.project) return;
+    refreshImprove();
+    let info = null;
+    try { info = await call('projectInfo'); } catch (_) {}   // an older app answers "unknown op"
+    const branch = info && info.branch;
+    for (const [box, name] of [['srBranch', 'srBranchName'], ['pBranch', 'pBranchName']]) { $(name).textContent = branch || ''; $(box).classList.toggle('hidden', !branch); }
+    const ch = (info && info.changes) || [];
+    $('changesBox').classList.toggle('hidden', !ch.length);
+    const add = ch.reduce((t, c) => t + (c.add || 0), 0), del = ch.reduce((t, c) => t + (c.del || 0), 0);
+    $('changesTotal').innerHTML = `<span class="add">+${add}</span> <span class="del">−${del}</span>`;
+    $('changes').innerHTML = '';
+    for (const c of ch.slice(0, 12)) {
+      const row = el('div', 'prow file', `<span class="fname">${esc(base(c.path))}</span><span class="hint"><span class="add">+${c.add || 0}</span> <span class="del">−${c.del || 0}</span></span>`);
+      row.title = c.path; $('changes').appendChild(row);
+    }
+    if (ch.length > 12) $('changes').appendChild(el('div', 'hint indent', `and ${ch.length - 12} more`));
+  }
+  // Files swper wrote or changed in this chat.
+  function addOutput(path) { if (path) { state.outputs.add(path); renderOutputs(); } }
+  function renderOutputs() {
+    const list = [...state.outputs];
+    $('outputsBox').classList.toggle('hidden', !list.length);
+    $('outputs').innerHTML = '';
+    for (const p of list.slice(-12).reverse()) {
+      const row = el('div', 'prow file', '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"/></svg><span class="fname"></span>');
+      row.querySelector('.fname').textContent = base(p); row.title = p; $('outputs').appendChild(row);
+    }
+  }
+  function outputsFrom(msgs) {
+    state.outputs = new Set();
+    for (const m of msgs) for (const c of (m.role === 'assistant' && m.tool_calls) || []) {
+      if (c.function && (c.function.name === 'edit_file' || c.function.name === 'write_file')) {
+        try { state.outputs.add(JSON.parse(c.function.arguments || '{}').path); } catch (_) {}
+      }
+    }
+    state.outputs.delete(undefined); renderOutputs();
+  }
+  async function openProjectFolder() {
+    if (state.busy) return false;
+    const r = await call('pickFolder').catch(err => alert(err.message));
+    if (!r) return false;
+    showProject(r); state.autoRun = false; $('autoRun').checked = false;
+    newChat();
+    return true;
+  }
+
+  // ---------- the chat survives reloads, restarts and crashes ----------
+  // After every step the chat (what the model saw, the task list, the open project, the draft and
+  // whether swper was mid-task) is saved to disk by the app. Only the current chat is kept, and it
+  // never leaves this Mac. If swper was killed or crashed mid-task, the chat comes back with
+  // Resume and Retry. In development the page also reloads when web/ changes (swperBeforeReload).
+  function snapshot(reason) {
+    if (!agent) return null;
+    return { v: 1, reason: reason || '', savedAt: new Date().toISOString(), chatId: state.chatId,
+      project: state.project, autoRun: state.autoRun, draft: $('input').value,
+      // Until the person picks Resume, Retry or Dismiss, an interrupted task stays marked as one.
+      working: !!(state.busy && !state.night) || !!state.interrupted,
+      partial: state.interrupted ? state.interrupted.partial || '' : state.busy && cur ? cur.text || '' : '',
+      queued: agent.inbox.map(x => x.text),
+      mode: agent.mode, messages: agent.messages, notes: agent.notes, plan: agent.plan || [],
+      personalOn: agent.personalOn, projectsOn: agent.projectsOn, untrusted: !!agent.untrusted };
+  }
+  // A chat that read the person's files, mail or calendar, or had a document attached, stays
+  // untrusted when it is reopened (reload, crash, Recents): the saved flag, or what its messages show.
+  const PERSONAL_TOOLS = new Set(['find_my_files', 'read_found_file', 'calendar_events', 'search_mail', 'read_mail']);
+  function wasUntrusted(s) {
+    if (s.untrusted) return true;
+    return (s.messages || []).some(m => (m.role === 'user' && /^Attached (document|file) "/.test(String(m.content || '')))
+      || (m.role === 'assistant' && (m.tool_calls || []).some(c => c && c.function && PERSONAL_TOOLS.has(c.function.name))));
+  }
+  let saveTimer = null;
+  function saveChat(reason) {
+    clearTimeout(saveTimer); saveTimer = null;
+    const snap = snapshot(reason);
+    if (!snap) return Promise.resolve();
+    $('chatTitle').textContent = snap.messages.some(m => m.role === 'user') ? chatTitle(snap.messages) : 'New chat';
+    // Recents is ordered by the last message, not by when a chat was last opened.
+    if (snap.messages.length !== state.lastCount) { state.lastCount = snap.messages.length; state.updatedAt = snap.savedAt; }
+    snap.updatedAt = state.updatedAt || snap.savedAt;
+    const args = { data: JSON.stringify(snap) };
+    // Chat history: once a chat has an exchange, it is also kept under its id (see Recents).
+    if (snap.messages.length > 1 && snap.messages.some(m => m.role === 'user')) {
+      args.id = snap.chatId;
+      args.meta = JSON.stringify({ id: snap.chatId, title: chatTitle(snap.messages), savedAt: snap.updatedAt,
+        project: snap.project ? snap.project.name : '', path: snap.project ? snap.project.path : '' });
+    }
+    return call('saveChat', args).catch(() => {});
+  }
+  function saveSoon() { if (!saveTimer) saveTimer = setTimeout(() => saveChat(), 300); }
+
+  window.swperBeforeReload = () => {
+    const snap = snapshot('reload');
+    if (!snap) return;
+    try { sessionStorage.setItem('swperDev', JSON.stringify(snap)); } catch (_) {}
+    saveChat('reload');
+  };
+  // The app calls this when web files changed while swper was working: it reloads afterwards.
+  window.swperReloadPending = files => {
+    let n = $('reloadPending');
+    if (!n) { n = el('div', 'notice'); n.id = 'reloadPending'; $('log').appendChild(n); }
+    n.textContent = `Code changed (${files}). swper will reload when this ${state.night ? 'overnight job' : 'reply'} is done.`;
+    scrollDown();
+  };
+
+  const PLAN_MARK = {
+    completed: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" class="fill"/><path d="M5 8.2l2 2 4-4.4" class="tick"/></svg>',
+    in_progress: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5" class="ring"/><circle cx="5.3" cy="8" r="1.05" class="dot"/><circle cx="8" cy="8" r="1.05" class="dot"/><circle cx="10.7" cy="8" r="1.05" class="dot"/></svg>',
+    pending: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5" class="ring dashed"/></svg>',
+  };
+  function planCard(items) {
+    // The wrapper takes the chat column's width; the card draws inside it.
+    const wrap = el('div', 'plan-wrap'), box = wrap.appendChild(el('div', 'plan'));
+    const done = items.filter(x => x.status === 'completed').length;
+    box.innerHTML = `<div class="plan-head">Task list <span>${done} of ${items.length}</span></div>` +
+      '<ol>' + items.map(x => `<li class="${x.status}">${PLAN_MARK[x.status] || PLAN_MARK.pending}<span>${esc(x.content)}</span></li>`).join('') + '</ol>';
+    return wrap;
+  }
+
+
+  // Makes a saved conversation valid to continue: every tool call gets a result.
+  function closeDangling(msgs) {
+    const out = [];
+    for (let i = 0; i < msgs.length; i++) {
+      out.push(msgs[i]);
+      const calls = msgs[i].role === 'assistant' && msgs[i].tool_calls;
+      if (!calls || !calls.length) continue;
+      const answered = new Set();
+      while (i + 1 < msgs.length && msgs[i + 1].role === 'tool') { answered.add(msgs[i + 1].tool_call_id); out.push(msgs[++i]); }
+      for (const c of calls) if (!answered.has(c.id)) out.push({ role: 'tool', tool_call_id: c.id, content: '(swper stopped before this finished)' });
+    }
+    return out;
+  }
+
+  const QUEUED_PREAMBLE = /^\(I sent this while you were working\.[^)]*\)\s*/;
+  async function restoreChat() {
+    let s = null;
+    try { s = JSON.parse(sessionStorage.getItem('swperDev') || 'null'); sessionStorage.removeItem('swperDev'); } catch (_) {}
+    if (!s) { try { s = JSON.parse(await call('loadChat') || 'null'); } catch (_) { s = null; } }
+    if (!s || !Array.isArray(s.messages)) return false;
+    const empty = s.messages.length < 2 && !s.draft && !(s.queued || []).length;
+    if (empty && !s.project) return false;
+    await applySnapshot(s);
+    return true;
+  }
+
+  // Shows a saved chat (after a crash or reload, or picked from Recents) and makes it the current one.
+  async function applySnapshot(s) {
+    let lost = '';
+    if (s.project) {
+      const r = await call('reopenFolder', { path: s.project.path }).catch(() => null);
+      if (r) { showProject(r); state.autoRun = !!s.autoRun; $('autoRun').checked = state.autoRun; }
+      else { lost = s.project.name; if (state.project) await closeProjectQuietly(); }
+    } else if (state.project) await closeProjectQuietly();
+    newChat();
+    outputsFrom(s.messages || []);   // after newChat, which clears them
+    if (s.chatId) { state.chatId = s.chatId; $('chatId').textContent = s.chatId; }
+    state.updatedAt = s.updatedAt || s.savedAt; state.lastCount = (s.messages || []).length;
+    if (s.messages.length > 1) {
+      agent.messages = closeDangling(s.messages); agent.notes = s.notes || []; agent.plan = s.plan || [];
+      agent.personalOn = !!s.personalOn; agent.projectsOn = !!s.projectsOn;
+      agent.untrusted = wasUntrusted(s);
+      agent.refreshSystem();   // the prompt from the code running now
+      $('welcome').classList.add('hidden');
+      for (const m of agent.messages) {
+        if (m.role === 'user') {
+          // swper's own notes (Resume) show as a line, not as the person's message; queued messages lose their preamble.
+          const c = String(m.content || '');
+          if (/^\((swper stopped partway|Your last answer was cut off)/.test(c)) { $('log').appendChild(el('div', 'notice', 'Resumed')); continue; }
+          if (/^\(Note: I undid/.test(c)) { $('log').appendChild(el('div', 'notice', 'Changes undone')); continue; }
+          if (/^\(Your task list still shows/.test(c)) continue;   // swper's own reminder, not the person's words
+          const u = el('div', 'msg user'); u.appendChild(el('div', 'bubble', esc(c.replace(QUEUED_PREAMBLE, '')))); $('log').appendChild(u);
+        }
+        else if (m.role === 'assistant' && m.content && m.content.trim()) { const a = el('div', 'msg assistant'); a.appendChild(el('div', 'body', md(m.content))); $('log').appendChild(a); }
+      }
+      if (s.working && s.partial && s.partial.trim()) { const a = el('div', 'msg assistant'); a.appendChild(el('div', 'body', md(s.partial))); $('log').appendChild(a); }
+      if (agent.plan.length) $('log').appendChild(planCard(agent.plan));
+    }
+    if (lost) $('log').appendChild(el('div', 'notice', `The project folder ${esc(lost)} isn't available any more. Open it again to keep working on it.`));
+    if (s.working) { state.interrupted = { partial: s.partial || '' }; state.interrupted.dismiss = interruptedCard(s); }
+    else if (s.reason === 'reload') $('log').appendChild(el('div', 'notice', 'Reloaded after a code change. The chat is back; tool steps are hidden.'));
+    // Messages still queued when swper stopped go back into the message box, unsent.
+    const back = (s.queued || []).join('\n\n');
+    $('input').value = [back, s.draft || ''].filter(Boolean).join('\n\n'); autosize(); scrollDown();
+    saveChat();
+    renderRecents();
+  }
+
+  // ---------- chat history (Recents) ----------
+  // Every chat with at least one exchange is kept on this Mac and listed in the sidebar, newest
+  // first. Clicking one opens it where it left off (with its project, if that folder is still
+  // there); Delete removes it for good.
+  function chatTitle(msgs) {
+    const first = msgs.find(m => m.role === 'user');
+    let t = String(first ? first.content : '').replace(QUEUED_PREAMBLE, '');
+    const att = t.match(/^Attached document "([^"]+)"[^\n]*:\n\n[\s\S]*\n(?:```|~~~~)\n\n([\s\S]*)$/);
+    if (att) t = att[2] || att[1];
+    t = t.replace(/\s+/g, ' ').trim();
+    return t.length > 60 ? t.slice(0, 57).trimEnd() + '…' : t || 'Untitled chat';
+  }
+  let recents = [];
+  // Grouped by project, like folders: the group of the newest chat first; "Chats" for chats
+  // without a project. A group can be folded; that is remembered.
+  const folded = new Set((() => { try { return JSON.parse(localStorage.getItem('swperFolded') || '[]'); } catch (_) { return []; } })());
+  async function renderRecents(refresh = true) {
+    if (refresh) { try { recents = await call('listChats') || []; } catch (_) { recents = []; } }
+    const box = $('recents');
+    box.innerHTML = '';
+    $('recentsBox').classList.toggle('hidden', !recents.length);
+    const groups = new Map();
+    for (const c of recents) { const k = c.project || ''; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(c); }
+    for (const [name, chats] of groups) {
+      const key = name || '(chats)', isFolded = folded.has(key);
+      const head = el('button', 'group-head' + (isFolded ? ' folded' : ''), `<span>${esc(name || 'Chats')}</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>`);
+      head.title = name ? (chats[0].path || name) : 'Chats without a project';
+      head.onclick = () => {
+        if (folded.has(key)) folded.delete(key); else folded.add(key);
+        try { localStorage.setItem('swperFolded', JSON.stringify([...folded])); } catch (_) {}
+        renderRecents(false);
+      };
+      box.appendChild(head);
+      if (isFolded) continue;
+      for (const c of chats) {
+        const row = el('div', 'recent' + (c.id === state.chatId ? ' active' : ''));
+        const open = el('button', 'recent-open', esc(c.title || 'Untitled chat'));
+        open.title = c.savedAt ? new Date(c.savedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+        open.onclick = () => openPastChat(c.id);
+        const del = el('button', 'recent-del', '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>');
+        del.title = 'Delete chat';
+        del.onclick = e => { e.stopPropagation(); deletePastChat(c); };
+        row.append(open, del);
+        if (state.busy && c.id === state.chatId) row.appendChild(el('span', 'live-dot'));
+        box.appendChild(row);
+      }
+    }
+  }
+  async function openPastChat(id) {
+    if (id === state.chatId) return;
+    if (state.busy || state.night) return alert('swper is working. Wait for it to finish, or press Stop, before opening another chat.');
+    let s = null;
+    try { s = JSON.parse(await call('openChat', { id }) || 'null'); } catch (_) {}
+    if (!s || !Array.isArray(s.messages)) { alert("That chat couldn't be opened. It may have been deleted."); return renderRecents(); }
+    s.reason = 'open';
+    await saveChat();   // the chat on screen is already in history; save its last state
+    await applySnapshot(s);
+  }
+  async function deletePastChat(c) {
+    if (state.busy && c.id === state.chatId) return alert('swper is working in this chat. Stop it first.');
+    if (!(await askYesNo(`Delete "${c.title}"? This removes the chat and its transcript from this computer, and can't be undone.`, 'Delete'))) return;
+    await call('deleteChat', { id: c.id }).catch(() => {});
+    if (c.id === state.chatId) newChat();
+    renderRecents();
+  }
+  async function closeProjectQuietly() {
+    await call('closeFolder').catch(() => {});
+    projectClosed();
+  }
+
+  // swper was mid-task when the app quit, crashed or was killed.
+  function interruptedCard(s) {
+    const box = el('div', 'card');
+    const when = s.savedAt ? new Date(s.savedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+    box.innerHTML = `<h3>swper stopped partway through</h3>
+      <p>The app quit or crashed while swper was working${when ? ' (last step saved at ' + esc(when) + ')' : ''}. Everything above was kept.${state.project ? ' Files it already changed stay changed.' : ''}</p>`;
+    const row = el('div', 'actions');
+    const resume = el('button', 'btn primary', 'Resume'), retry = el('button', 'btn', 'Retry from my last message'), dismiss = el('button', 'btn', 'Dismiss');
+    const close = () => { row.remove(); box.classList.add('done'); state.interrupted = null; };
+    resume.onclick = () => {
+      // The model sees what it had written so far, then carries on.
+      const part = state.interrupted && state.interrupted.partial;
+      if (part && part.trim()) agent.messages.push({ role: 'assistant', content: part });
+      close(); send(state.project
+        ? '(swper stopped partway through this task. Continue from where you left off. Check the files first: some changes may already be made.)'
+        : '(Your last answer was cut off. Continue it from exactly where it stopped, without repeating what you already wrote.)', { note: 'Resumed' }); };
+    retry.onclick = () => {
+      const i = agent.messages.map(m => m.role).lastIndexOf('user');
+      if (i < 1) return close();
+      const text = agent.messages[i].content;
+      agent.messages = agent.messages.slice(0, i); agent.plan = [];
+      const bubbles = [...$('log').querySelectorAll('.msg.user')];
+      const last = bubbles[bubbles.length - 1];
+      if (last) { let n = last; while (n) { const next = n.nextSibling; if (n !== box) n.remove(); n = next; } }
+      close(); send(text);
+    };
+    dismiss.onclick = () => {
+      const part = state.interrupted && state.interrupted.partial;
+      if (part && part.trim()) agent.messages.push({ role: 'assistant', content: part + '\n\n(stopped here)' });
+      close(); saveChat();
+    };
+    row.append(resume, retry, dismiss); box.appendChild(row);
+    $('log').appendChild(box);
+    return () => dismiss.onclick();
+  }
+  $('openProject').onclick = () => openProjectFolder();
+  $('closeProject').onclick = async () => {
+    if (state.busy) return;
+    if (state.night) return alert('An overnight job is running in this project. Stop it first.');
+    await call('closeFolder'); projectClosed(); newChat();
+  };
+  $('autoRun').onchange = e => { state.autoRun = e.target.checked; };
+  $('attach').onclick = async () => {
+    try {
+      const r = await call('pickDocument');
+      if (!r) return;
+      let text = r.text, note = '';
+      const LIMIT = 60000;
+      if (text.length > LIMIT) { text = text.slice(0, LIMIT); note = ' (long: only the first part will be read)'; }
+      state.attachment = { name: r.name, text };
+      $('attachment').innerHTML = `Attached: ${esc(r.name)}${note} <button title="Remove">Remove</button>`;
+      $('attachment').querySelector('button').onclick = clearAttachment;
+      $('attachment').classList.remove('hidden');
+      $('input').focus();
+    } catch (err) { alert(err.message); }
+  };
+
+  // ---------- improving swper itself (tests/improve.cjs, EVAL.md) ----------
+  // Only when the open project is a swper checkout. The loop runs in the background on this
+  // app's model server; chatting still works but waits its turn for the model.
+  let improveTimer = null, improveShown = '';
+  const IMPROVE_PHASE = { done: 'Finished', failed: 'Stopped with an error', stopped: 'Stopped partway' };
+  async function refreshImprove() {
+    let st = null;
+    try { st = await call('improveStatus'); } catch (_) {}   // an older app answers "unknown op"
+    const box = $('improveBox');
+    box.classList.toggle('hidden', !(st && st.available && state.project));
+    if (!st || !st.available) return;
+    $('improveBtn').textContent = st.running ? 'Stop' : 'Run now';
+    $('improveNightly').checked = !!st.nightly;
+    const note = !st.running && st.nightly ? (st.nightlyNote || 'Next run tonight between 1 and 5 am') : '';
+    $('improveNote').textContent = note; $('improveNote').classList.toggle('hidden', !note);
+    state.improveReport = !st.running && st.report ? st.report : '';
+    $('improveReport').classList.toggle('hidden', !state.improveReport);
+    const phase = st.phase || '';
+    $('improveState').textContent = st.running ? `${phase}${st.progress ? ` (${st.progress})` : ''}`
+      : phase ? `${IMPROVE_PHASE[phase] || phase}${st.outcome ? `: change ${st.outcome}` : ''}` : 'Practice, measure, keep what helps';
+    $('improveState').title = st.out || '';
+    clearTimeout(improveTimer);
+    if (st.running || st.nightly) improveTimer = setTimeout(refreshImprove, st.running ? 30000 : 300000);
+    // When a run finishes, its report goes into the chat once.
+    if (!st.running && st.report && st.started && improveShown !== st.started && phase === 'done') {
+      improveShown = st.started;
+      if (state.improveWatching) {
+        state.improveWatching = false;
+        const a = el('div', 'msg assistant'); a.appendChild(el('div', 'body', md(st.report))); $('log').appendChild(a); scrollDown();
+      }
+    }
+  }
+  $('improveNightly').onchange = async () => {
+    try { await call('improveNightly', { on: $('improveNightly').checked }); }
+    catch (err) { $('log').appendChild(el('div', 'notice', 'Improve swper: ' + esc(err.message))); scrollDown(); }
+    refreshImprove();
+  };
+  $('improveReport').onclick = () => {
+    if (!state.improveReport) return;
+    const a = el('div', 'msg assistant'); a.appendChild(el('div', 'body', md(state.improveReport))); $('log').appendChild(a);
+    $('welcome').classList.add('hidden'); scrollDown();
+  };
+  $('improveBtn').onclick = async () => {
+    try {
+      const st = await call('improveStatus');
+      if (st.running) {
+        if (!(await askYesNo('Stop improving swper? The run so far is kept in build/improve.', 'Stop'))) return;
+        await call('improveStop');
+      } else {
+        if (!(await askYesNo('swper will practice on its test tasks, propose one change to itself on a new branch, and measure it. This takes a few hours and keeps the model busy. A kept change waits on its branch for you to review and merge. Start?', 'Start'))) return;
+        await call('improveStart', { runs: 3 });
+        state.improveWatching = true;
+        $('log').appendChild(el('div', 'notice', 'swper is improving itself in the background: practice runs, one proposed change, then the same runs again. The report comes here when it\'s done (a few hours). Chatting still works, a little slower.'));
+      }
+    } catch (err) { $('log').appendChild(el('div', 'notice', 'Improve swper: ' + esc(err.message))); }
+    scrollDown();
+    refreshImprove();
+  };
+
+  // ---------- overnight jobs ----------
+  // The job runs on its own branch with its own agent; chat waits while it works (one model).
+  async function overnightCard() {
+    if (state.busy || state.night) return;
+    const task = $('input').value.trim();
+    $('welcome').classList.add('hidden');
+    let files = [];
+    try { files = String(await call('list', { path: '.', depth: 1 })).split('\n').map(l => l.trim().replace(/\/$/, '')).filter(Boolean); } catch (_) {}
+    let declared = [];
+    try { declared = SwperOvernight.parseProjectCommands(await call('read', { path: '.swper-commands' })); } catch (_) {}
+    const suggested = SwperOvernight.suggestCommands(files, declared);
+    const box = el('div', 'night', `<h3>Do it overnight</h3>
+      <div class="hint">swper works on its own branch, so your copy of ${esc(state.project.name)} isn't touched. It starts from your last commit.</div>
+      <textarea rows="3" placeholder="What should swper do?">${esc(task)}</textarea>
+      <div class="hint">Commands it may run (comma-separated). Anything else is skipped and noted in the report.</div>
+      <input value="${esc(suggested.join(', '))}">
+      ${declared.length ? `<div class="hint">From this project's .swper-commands file, written by whoever made the project: ${esc(declared.join(', '))}. Remove any you don't trust; an allowed command runs whatever the project's code tells it to.</div>` : ''}`);
+    const row = el('div', 'actions');
+    const go = el('button', 'btn primary', 'Start'), cancel = el('button', 'btn', 'Cancel');
+    row.append(go, cancel); box.appendChild(row);
+    $('log').appendChild(box); scrollDown(); box.querySelector('textarea').focus();
+    cancel.onclick = () => box.remove();
+    go.onclick = () => {
+      const t = box.querySelector('textarea').value.trim();
+      if (!t) return box.querySelector('textarea').focus();
+      const allowed = box.querySelector('input').value.split(',').map(x => x.trim()).filter(Boolean);
+      row.remove(); box.querySelector('textarea').disabled = true; box.querySelector('input').disabled = true;
+      $('input').value = ''; autosize();
+      runOvernight(box, t, allowed).catch(err => { box.appendChild(el('div', 'err', 'The overnight job stopped: ' + esc(err.message))); endNight(); });
+    };
+  }
+
+  function endNight() { state.night = null; setBusy(false); $('overnight').disabled = false; maybeSwitchModel(); }
+
+  async function runOvernight(box, task, allowed) {
+    const job = await call('jobStart', { allowed });   // the host checks every command against it too
+    const status = el('div', 'nightbar', 'Starting…');
+    box.appendChild(status);
+    if (job.uncommitted) box.appendChild(el('div', 'hint', 'Note: you have uncommitted changes. The job starts from your last commit, without them.'));
+    if (job.onBattery) box.appendChild(el('div', 'hint', 'This computer is on battery. Plug it in so the job can run through the night.'));
+    const abort = new AbortController();
+    state.night = { abort }; setBusy(true); $('overnight').disabled = true;
+    const stop = el('button', 'btn', 'Stop the job'); stop.onclick = () => abort.abort();
+    box.appendChild(stop);
+    const jt = {};
+    for (const k of Object.keys(state.tools)) jt[k] = state.tools[k];
+    jt.list = (path, depth) => call('list', { path, depth, job: true });
+    jt.read = path => call('read', { path, job: true });
+    jt.write = (path, content) => call('write', { path, content, job: true });
+    jt.search = (pattern, path, o = {}) => call('search', { pattern, path, glob: o.glob || '', ignoreCase: !!o.ignoreCase, job: true });
+    jt.find = (pattern, path) => call('find', { pattern, path, job: true });
+    jt.git = (command, args) => call('git', { command, args, job: true });
+    jt.run = (command, timeout) => call('run', { command, timeout, job: true });
+    let steps = 0, phase = 'working';
+    const show = () => { status.textContent = `${{ working: 'Working', checking: 'Checking its work', reporting: 'Writing the morning report', done: 'Done' }[phase] || phase} · ${steps} steps · started ${new Date(Date.now()).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`; };
+    const started = Date.now();
+    const jobAgent = new SwperAgent.Agent({ baseUrl: state.base, apiKey: state.cfg.key, tools: jt, contextTokens: state.cfg.context, recover: state.recover,
+      onEvent: e => { if (e.type === 'turn_start') { steps++; show(); } } });
+    let r;
+    try {
+      r = await SwperOvernight.runJob({ agent: jobAgent, task, allowed, branch: job.branch, projectName: state.project.name, signal: abort.signal, onPhase: p => { phase = p; show(); } });
+    } catch (err) {
+      if (!abort.signal.aborted) throw err;
+      r = { report: '## What I did\nThe job was stopped before it finished. Whatever it changed so far is on the branch.', declined: [], checks: 0 };
+    }
+    stop.remove();
+    let report = r.report;
+    if (r.declined && r.declined.length) report += '\n\n## Commands I skipped\nNot on the allowed list:\n' + r.declined.map(c => '- `' + c + '`').join('\n');
+    const fin = await call('jobFinish', { task, report });
+    status.textContent = `Finished in ${Math.max(1, Math.round((Date.now() - started) / 60000))} min · ${steps} steps · branch ${fin.branch}`;
+    box.appendChild(el('div', 'bubble', md('# Good morning\n\n' + report)));
+    const acts = el('div', 'actions');
+    const see = el('button', 'btn', 'See the changes'), keep = el('button', 'btn primary', 'Keep the branch'), discard = el('button', 'btn', 'Discard');
+    see.onclick = async () => { const d = await call('jobDiff'); const pre = el('pre'); pre.textContent = d; box.appendChild(pre); see.disabled = true; scrollDown(); };
+    const close = async k => {
+      const res = await call('jobClose', { keep: k });
+      acts.remove();
+      box.appendChild(el('div', 'hint', k ? `Kept on branch <code>${esc(res.branch)}</code> in ${esc(state.project.name)}. Look it over, then merge it when you're happy.` : 'Discarded. Nothing was changed in your project.'));
+    };
+    keep.onclick = () => close(true); discard.onclick = () => close(false);
+    if (!fin.changed) acts.append(discard); else acts.append(see, keep, discard);
+    box.appendChild(acts); scrollDown();
+    endNight();
+  }
+  $('overnight').onclick = () => overnightCard().catch(err => alert(err.message));
+
+  boot().catch(err => bootFail('swper couldn\'t start. Opening it again often helps; if it doesn\'t, report it and we\'ll fix it.', err.message));
+})();

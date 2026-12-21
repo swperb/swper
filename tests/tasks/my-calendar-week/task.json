@@ -1,0 +1,1 @@
+{"kind":"chat","fixture":"../../fixtures/personal-home","today":"2027-03-08","prompt":"What is on my calendar this week?","expect_all":["dentist","parent","field trip"],"expect_tools":["calendar_events"]}

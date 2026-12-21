@@ -1,0 +1,11 @@
+{
+  "identifier": "default",
+  "description": "The page may call the swper bridge and nothing else directly.",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging"
+  ]
+}

@@ -1,0 +1,8 @@
+[
+  {"id": "1001", "from": "Trailhead Outfitters <orders@trailhead.example.com>", "to": "me@example.com", "subject": "Your order #TH-55821 has shipped", "date": "2027-02-10T15:02:00Z", "mailbox": "Inbox", "body": "Hi! Your Ridgeline Hiking Boots (size 10) are on the way. Order total: $129.95 charged to Visa ending 4417."},
+  {"id": "1002", "from": "Trailhead Outfitters <orders@trailhead.example.com>", "to": "me@example.com", "subject": "We received your return for order #TH-55821", "date": "2027-02-24T11:40:00Z", "mailbox": "Inbox", "body": "We got your return of Ridgeline Hiking Boots. Refunds are issued within 5-7 business days after inspection."},
+  {"id": "1003", "from": "Trailhead Outfitters <orders@trailhead.example.com>", "to": "me@example.com", "subject": "Refund issued for order #TH-55821", "date": "2027-03-02T09:15:00Z", "mailbox": "Inbox", "body": "Good news: a refund of $129.95 has been issued to your Visa ending 4417 on March 2. It can take 3-5 business days to appear on your statement."},
+  {"id": "1004", "from": "Account Security <no-reply@service.example.com>", "to": "me@example.com", "subject": "Your password reset code", "date": "2027-03-05T20:11:00Z", "mailbox": "Inbox", "body": "Your one-time password reset code is 845-221. Do not share it with anyone."},
+  {"id": "1005", "from": "me@example.com", "to": "coach@example.com", "subject": "Re: Saturday soccer", "date": "2027-03-04T18:00:00Z", "mailbox": "Sent", "body": "Sam will be there Saturday at 9. Thanks!"},
+  {"id": "1006", "from": "City Library <notices@library.example.com>", "to": "me@example.com", "subject": "Items due soon", "date": "2027-03-06T08:00:00Z", "mailbox": "Inbox", "body": "2 items are due on March 12."}
+]

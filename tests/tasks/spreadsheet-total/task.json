@@ -1,0 +1,1 @@
+{"kind":"chat","attach":"expenses.csv","prompt":"Which category had the highest total spending in this sheet, and what was the total?","expect_all":["Groceries","248.65"]}

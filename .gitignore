@@ -1,0 +1,29 @@
+# Build output and big binaries: never commit these
+dist/
+*.gguf
+*.dmg
+vendor/
+models/
+
+# Private benchmarks live outside this repo; this is a second guard
+benchmarks/
+
+# Eval run logs (summaries go in EVAL.md)
+tests/results/
+
+# UI preview: generated copies and the local server key
+tests/ui_preview/local-key.js
+tests/ui_preview/index.html
+tests/ui_preview/app.js
+tests/ui_preview/agent.js
+tests/ui_preview/style.css
+
+# Python caches from generated eval tasks
+__pycache__/
+
+# macOS
+.DS_Store
+tests/ui_preview/overnight.js
+
+# Test apps that swper builds of itself (scripts/self_build.sh)
+build/

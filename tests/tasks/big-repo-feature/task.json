@@ -1,0 +1,6 @@
+{
+ "kind": "coder",
+ "setup": "python3 \"$TASK_DIR/generate.py\"",
+ "prompt": "Frost warnings always fire at 0 °C because the limit is hard-coded. Make it a setting called frost_threshold_c (default 0.0) next to the other settings, use it in the frost check, and add a --frost-threshold option to the command line that overrides it, like the other options. Add a unit test for the new setting, then run the tests with `python3 -m unittest -q` and try `python3 cli.py --frost-threshold 2 data/sample.csv`.",
+ "check": "python3 -m unittest -q && python3 -c \"from config.defaults import settings, DEFAULTS; from weather import analysis; assert DEFAULTS.get('frost_threshold_c') == 0.0, 'default'; assert analysis.frost_alert({'temp': 1.5}, settings(frost_threshold_c=2.0)), 'threshold used'; assert not analysis.frost_alert({'temp': 1.5}, settings()), 'default still 0'\" && python3 cli.py --frost-threshold 2 data/sample.csv | grep -q '05:00.*FROST' && ! python3 cli.py data/sample.csv | grep -q '05:00.*FROST' && [ $(grep -c 'def test' tests/test_alerts.py) -gt 4 ]"
+}

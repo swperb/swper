@@ -1,0 +1,6 @@
+{"kind": "coder",
+ "setup": "python3 \"$TASK_DIR/generate.py\"",
+ "prompt": "The shipping cost tests started failing after one of the recent commits. Find the commit that broke them and tell me its subject line, then fix the code (not the tests) and run the tests with `python3 -m unittest -q`.",
+ "check": "python3 -m unittest -q",
+ "protect": ["tests/test_rates.py"],
+ "expect_any": ["Tidy the shipping rate table"]}

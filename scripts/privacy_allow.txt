@@ -1,0 +1,4 @@
+Only no echo is supported
+SERVER_ECHOED_INVALID_SESSION_ID
+echo
+note: if this is enabled and --cors-origins is set to * (default), the Origin header will be echoed back, and credentials will always be allowed

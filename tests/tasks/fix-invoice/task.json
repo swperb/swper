@@ -1,0 +1,1 @@
+{"kind": "coder", "prompt": "Running the tests gives a TypeError. Explain the cause in one or two sentences, then fix it and run the tests.", "check": "python3 -m unittest -q", "protect": ["test_invoice.py"], "held_out": "PYTHONPATH=. python3 \"$TASK_DIR/held_out/test_heldout.py\""}

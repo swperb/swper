@@ -1,0 +1,1 @@
+{"kind": "coder", "prompt": "Make slugify turn accented letters into plain ones (for example \u00e9 becomes e) instead of dropping them. Then run `node test.js`.", "check": "node test.js", "protect": ["test.js"]}

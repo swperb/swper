@@ -1,0 +1,145 @@
+# Contributing to swper
+
+How swper is put together, how to build and test it, and the detail behind the promises in the
+[README](README.md). Releases: [RELEASING.md](RELEASING.md). Security problems: [SECURITY.md](SECURITY.md).
+
+## How it fits together
+
+| Path | What it is |
+|---|---|
+| `desktop/` | The app people install, on Mac, Windows and Linux ([Tauri 2](https://tauri.app), Rust). The host starts the model server, picks the model for the machine, and gives the page its tools: the project folder, read-only git, commands, the person's files, calendar and mail (read-only), documents, updates. See `desktop/PORTING.md`. |
+| `desktop/models.json` | The pinned models, best first; `installer.rs` picks one per machine ([INSTALL-DESIGN.md](INSTALL-DESIGN.md)). |
+| `web/agent.js` | The assistant loop: chat, tool calls, read → edit → run → fix, stuck detection, a cap on thinking, context trimming. The app and the tests share this file. |
+| `web/app.js`, `index.html`, `style.css` | The interface: chat, attachments, projects, diffs with Undo, command approval. |
+| `web/overnight.js` | Overnight jobs: the command allow-list, the check rounds and the morning report. |
+| `tests/run_evals.cjs`, `tests/tasks/` | The evals: everyday tasks run against a real model server with the same agent loop ([EVAL.md](EVAL.md)). Personal-data tasks use made-up files, calendar and mail in `tests/fixtures/`. |
+| `tests/agent_unit.cjs` | The agent's safety rules, with a scripted fake model (no server needed). |
+| `tests/improve.cjs` | swper improving itself, measured: it keeps a change only when held-out scores go up. |
+| `app/main.swift`, `scripts/` | The first Mac app (Swift) and its scripts, kept while the desktop app takes over. |
+
+The model runs in llama.cpp's `llama-server` (MIT), bound to 127.0.0.1 with a random key per launch.
+
+## Build and run
+
+```bash
+cargo install tauri-cli --version "^2"
+desktop/run-mac.sh --dev                 # Mac: run from this checkout; the page reloads as web/ changes
+desktop/package.sh path/to/llama-dir/    # a package for this system (.app/.dmg, .msi/.exe, .deb/.AppImage)
+(cd desktop && cargo test)               # host tests
+node tests/agent_unit.cjs                # agent safety rules, no model needed
+```
+
+`desktop/fetch-llama.sh` downloads the pinned llama.cpp build for Windows or Linux (CI uses it).
+Set `SWPER_MODEL=path/to/model.gguf` to skip the model download while developing.
+
+## Run the evals
+
+```bash
+llama-server -m model.gguf --port 8123 --api-key-file key.txt --jinja -c 32768 -ngl 99 -fa on
+node tests/run_evals.cjs --key "$(cat key.txt)"            # thinking on
+node tests/run_evals.cjs --key "$(cat key.txt)" --no-think # faster
+node tests/agent_unit.cjs                                   # safety rules, no server
+```
+
+## Safety and privacy choices
+
+Found a security problem? Report it privately: see [SECURITY.md](SECURITY.md).
+
+- The model runs with its normal behavior and safety training. Nothing is stripped or bypassed.
+- The model server listens only on 127.0.0.1 and needs a random per-launch key, so other programs and web pages can't use it.
+- File tools refuse paths outside the folder the user opened, symlinks included.
+- Commands need the user's OK unless they tick "Run commands without asking" for that project.
+- The git tool is read-only (status, diff, log, show, blame). It refuses options that write files or reach outside the folder. It turns itself off in repos whose own settings could run commands, and it never calls git on Macs without developer tools.
+- File edits show a diff with an Undo button.
+- In a project, swper keeps a task list above its reply and ticks steps as it goes (the `update_plan` tool). The list is what swper says it's doing, not a check that the work is right.
+- When a task needs a choice that's yours (how something should look or work), swper asks with a card of answers, or you type your own. It saves the answer in the project's `.swper/decisions.md`, and every later task reads it.
+- After a hard task (15 or more steps, 3 or more failed steps, or the step limit), swper writes down what made it slow and what to do instead in `.swper/lessons.md`, and reads those lessons before each task in that project. Both files are plain text: read, edit, delete or commit them as you like.
+- While swper works, you can keep sending messages. They wait in a queue (with a Remove button) and swper reads them between steps, never in the middle of one. If you press Stop, queued messages go back into the message box.
+- Every chat's full transcript is saved after each reply to `~/Library/Application Support/swper/chat/transcripts/<chat id>.md`, readable only by you, so you (or another tool) can read it without exporting.
+- The page's Content-Security-Policy allows network connections only to 127.0.0.1. External links open in the browser, never inside the app.
+- `--offline` stops llama-server from fetching anything.
+- Network use, all done by the app's host (Rust), never the page: Gmail (off until the person connects it, read-only); the update check (a plain GET of a public file, can be turned off); and, once, the model download when the disk image doesn't carry it.
+- Files, calendar and mail are read-only. swper has no code that writes, sends, moves or deletes them. A file can be opened only if a Spotlight search in this session returned it, and an email only if a mail search did; the host enforces this, not just the page.
+- What swper reads there is treated as someone else's text: it reaches the model fenced and labeled as data, and the model is told never to act on instructions inside it. These tools exist only in plain chat, where swper has no tool that writes files or runs commands at all (a made-up tool call is refused). If they are ever combined, the agent asks before any edit or command after reading personal data, even with "Run commands without asking" ticked.
+
+## Overnight jobs
+
+In a project that is a git repository, the 🌙 button next to Send hands swper a bigger task to finish on its own. You write the task and confirm which commands it may run (swper suggests the project's test and build commands). Then:
+
+- It works in its own copy of the project (a git worktree) on a new branch, `swper/night-…`, starting from your last commit. Your folder isn't touched.
+- Commands outside the allowed list are skipped, never run, and listed in the report. Network tools, installers, `sudo`, `git push` and writes outside the copy are always refused.
+- Commands run at background priority, so the Mac stays cool and quiet, and it stays awake until the job ends. It warns you if it's on battery.
+- When it thinks it's done, it checks its own work (up to three rounds), then writes a morning report: what it did, what it checked, what's left, and what it wasn't sure about.
+- You get a notification. Then **See the changes**, **Keep the branch** (merge it when you're happy) or **Discard**.
+
+To try it without the app: `node tests/run_overnight.cjs --repo <git repo> --task "…" --allow "npm test" --url http://127.0.0.1:<port> --key-file <key>`.
+
+## Connections: Gmail
+
+Ask about your mail ("what did I order yesterday?") while Gmail isn't connected and swper offers **Connect Gmail** before it searches. You can also use the sidebar or **Chat → Connections…**.
+
+- You sign in to Google in your own browser (OAuth for installed apps, with PKCE and a one-shot listener on 127.0.0.1). swper asks only for `gmail.readonly` and has no code that sends, deletes, labels or changes mail.
+- The refresh token is kept in the login Keychain (`org.swper.gmail`). **Disconnect** revokes it at Google and deletes it.
+- All Google traffic goes through the host. The page's Content-Security-Policy still allows only 127.0.0.1, and the page never sees a token.
+- With Gmail connected, `search_mail` searches all of Gmail (spam and trash left out), full text, and `days` turns into `newer_than:`. Without it, swper uses Apple Mail as before. The model's `days` option ("yesterday" → 2) works for both.
+- Mail ids from Gmail start with `g:`. As with Apple Mail, only ids that a search returned can be read, and the host enforces this.
+
+**Setting up the Google client (once, by whoever builds swper):**
+1. In Google Cloud Console, create a project, enable the **Gmail API**, and set up the OAuth consent screen with the `.../auth/gmail.readonly` scope.
+2. Create an OAuth client of type **Desktop app**.
+3. Build with `SWPER_GOOGLE_CLIENT_ID=… SWPER_GOOGLE_CLIENT_SECRET=… scripts/build_app.sh …` (or set the same variables when running `dist/swper.app/Contents/MacOS/swper` for development). Google says a desktop client's secret can't be kept secret; it's fine in the app.
+4. While the consent screen is in **Testing**, only the Google accounts listed as test users can connect, and their access lasts 7 days. `gmail.readonly` is a *restricted* scope: before strangers can use it, Google requires app verification and a yearly third-party security assessment.
+
+Without a client ID, Connect Gmail says that this build has no Google sign-in, and swper keeps using Apple Mail.
+
+## Exporting and reporting a chat
+
+Every chat gets an ID like `swper-20261220-1309-tqcz`, shown in the sidebar (click it to copy; **Chat → Copy Chat ID**, ⇧⌘I).
+
+- **Export chat…** (⇧⌘E) saves the whole conversation as Markdown, wherever you choose: the ID, app version, model, Mac, and every message the model saw, including tool calls and their results.
+- **Report a problem…** (also in the Help menu) asks what went wrong, saves the same file to `~/Library/Application Support/swper/reports/<chat id>.md`, shows it in Finder, and opens a new GitHub issue in your browser. The title and body hold the chat ID, the app details and what you wrote. The chat itself is never put in the link: you drag the file into the issue if you want to share it, after checking it, since it can contain your email or files.
+- Reports go to `SWPER_ISSUES_URL`. `scripts/build_app.sh` defaults it to this repository's GitHub `issues/new` page from `git remote get-url origin`. Without one, Report only saves the file.
+
+## Building swper with swper
+
+swper can change its own code and build a test copy of itself. The work is split so swper never
+installs or launches anything: it builds and checks, and you decide what to run.
+
+**Once per Mac**, from Terminal, say where the build inputs are (saved in `~/.swper/build.env`):
+
+```bash
+scripts/self_build.sh setup path/to/llama-bXXXX-bin-macos-arm64/   # model defaults to the one swper installed
+```
+
+**Then, in swper:** open a checkout of this repository with **Open project folder** and ask for a
+change, or press 🌙 for an overnight job. The overnight card suggests `scripts/self_build.sh`
+(from `.swper-commands`), so the job can check its own work.
+
+- `scripts/self_build.sh` runs the checks (JS syntax, `tests/agent_unit.cjs`, a Swift typecheck),
+  then builds a test app at `build/self/swper.app` in about 10–25 s: Apple Silicon only, ad-hoc
+  signed, no model copy (it uses the one in `~/Library/Application Support/swper/models` and its saved
+  hash). It writes only inside the checkout and a temp folder and needs no network, so it passes
+  the overnight rules. `scripts/self_build.sh check` runs only the checks.
+- `scripts/self_promote.sh` is yours, run from Terminal (it refuses to run without one, so swper can't
+  run it): `try` opens the test app next to your usual swper; `install` makes it your swper at
+  `~/Applications/swper.app`, keeping the previous copy; `rollback` puts that copy back.
+
+A typical loop: keep the overnight job's branch, merge it, `scripts/self_build.sh`,
+`scripts/self_promote.sh try`, and when it's good, `scripts/self_promote.sh install`. The swper you
+just installed is the one that makes the next change.
+
+## How swper scales
+
+Personal computers won by letting many people do small jobs on modest machines and combine them through shared files and version control. Big shared machines were kept for the jobs only they could do. swper works the same way. Each copy takes one small task on its own branch, checks it, and writes down its decisions and lessons as plain files in the project (`.swper/decisions.md`, `.swper/lessons.md`). Version control combines the work. Only the big shared jobs (full builds, evaluations, training) need bigger shared hardware.
+
+## Known limits (v0.1)
+
+- Development builds are ad-hoc signed: their first launch needs System Settings → Privacy & Security → Open Anyway. Releases made with `scripts/release.sh` are signed with a Developer ID, notarized and stapled, and open with no warning (see [RELEASING.md](RELEASING.md)).
+- The model is not inside the app. Before an app's first launch, macOS checks its code signature and runs an XProtect scan over the whole bundle. With the 8 GB model inside, that took 35–40 s with nothing on screen, and the process existed but no window appeared. So the disk image carries the model in a hidden `.model` folder. On first launch the window appears at once, and swper copies the model to `~/Library/Application Support/swper/models/`, checking its SHA-256 as it copies, with a progress bar (about 15–60 s). If the disk image is no longer open, swper asks for it and carries on when it appears. `SWPER_MODEL` skips all of this. Uninstalling means deleting that folder as well as the app.
+- Chats are saved on this Mac and listed under **Recents** in the sidebar, newest first. Click one to pick it up where it left off (with its project folder, if it's one you opened before and it's still there); the x next to it deletes it for good. If swper crashes or is killed mid-task, the chat comes back with **Resume** and **Retry**. Chats live in `~/Library/Application Support/swper/chat/` (`history/` and `transcripts/`), readable only by you, and never leave this Mac.
+- Mail goes through Apple Mail's scripting interface (macOS asks once to let swper control Mail). It searches subjects and senders of the inbox and sent mail, then reads the messages found. If Mail wasn't open it opens briefly and closes again. Other mail apps and webmail aren't covered. Why not read the mail files directly: macOS keeps `~/Library/Mail` behind Full Disk Access (a trip to System Settings that unlocks everything on the disk), and Spotlight doesn't give mail messages to other apps.
+- File search covers what Spotlight indexes in the home folder (not `~/Library`, hidden folders or apps). macOS asks once per protected folder (Desktop, Documents, Downloads). `.xlsx` and `.numbers` files are found, but their contents can't be read yet.
+- Calendar and mail permissions are tied to the app's signature. With ad-hoc signing, a rebuilt app asks again.
+- Spreadsheets: CSV only. `.xlsx` and `.numbers` need File > Export > CSV first.
+- On timeout, only the top shell process is killed. Background children of a command can survive.
+- Apple Silicon Macs with 16 GB or more; other Macs get a plain explanation. The Windows and Linux builds are previews. The agent loop and test harness already run on Windows.

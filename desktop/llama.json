@@ -1,0 +1,12 @@
+{
+  "_comment": "llama.cpp's own prebuilt llama-server for each system, pinned by SHA-256 (the GitHub release's digest). The Mac build uses the same release (README). fetch-llama.sh downloads and checks one.",
+  "release": "b13550",
+  "linux-x86_64": {
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13550/llama-b13550-bin-ubuntu-vulkan-x64.tar.gz",
+    "sha256": "99d528c89a34a8460e21e82cd8a7e642fc0af4149b54b50df128bffa0673cd7d", "bytes": 29470117
+  },
+  "windows-x86_64": {
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13550/llama-b13550-bin-win-vulkan-x64.zip",
+    "sha256": "7f46ea36f0b6b655b12411c56263c9e06016f33a6bc0d335f3bcf5d4dd74aad2", "bytes": 31113753
+  }
+}

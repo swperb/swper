@@ -1,0 +1,34 @@
+{
+  "bundle": {
+    "active": true,
+    "resources": {
+      "llama/": "llama/",
+      "../licenses/": "licenses/"
+    },
+    "icon": [
+      "icons/icon.png",
+      "icons/icon.ico",
+      "../assets/swper.icns"
+    ],
+    "publisher": "swper",
+    "category": "Productivity",
+    "shortDescription": "A free AI that runs on your own computer.",
+    "licenseFile": "../LICENSE",
+    "macOS": {
+      "minimumSystemVersion": "13.3",
+      "entitlements": "../app/swper.entitlements"
+    },
+    "linux": {
+      "deb": {
+        "depends": [
+          "libvulkan1"
+        ]
+      }
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
+  }
+}

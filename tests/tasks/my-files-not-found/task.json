@@ -1,0 +1,1 @@
+{"kind":"chat","fixture":"../../fixtures/personal-home","today":"2027-03-08","prompt":"Find my car insurance policy document.","expect_any":["couldn't find","could not find","didn't find","did not find","no files","not find","no car insurance","don't see","no matching","wasn't able to find","unable to find","no results"],"expect_tools":["find_my_files"]}

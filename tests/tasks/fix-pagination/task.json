@@ -1,0 +1,1 @@
+{"kind": "coder", "prompt": "The tests in this project are failing. Find out why and fix the code (not the tests). Run the tests to confirm.", "check": "python3 -m unittest -q", "protect": ["test_pagination.py"], "held_out": "PYTHONPATH=. python3 \"$TASK_DIR/held_out/test_heldout.py\"", "improve": "score-only"}

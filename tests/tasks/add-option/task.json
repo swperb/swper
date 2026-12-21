@@ -1,0 +1,1 @@
+{"kind": "coder", "prompt": "Add a --to-celsius option to temperature.py that converts Fahrenheit to Celsius instead, and add a unit test for the new conversion. Run the tests.", "check": "python3 -m unittest -q && [ \"$(python3 temperature.py --to-celsius 212)\" = 100 ] && [ \"$(python3 temperature.py 100)\" = 212 ] && [ $(grep -c \"def test\" test_temperature.py) -gt 2 ]"}

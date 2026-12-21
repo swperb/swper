@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data:; connect-src http://127.0.0.1:*">
+<title>swper</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<aside id="side">
+  <div class="side-top drag" data-tauri-drag-region></div>
+  <div class="side-brand drag" data-tauri-drag-region><div class="brand"><span class="cursor">▍</span>swper</div></div>
+  <nav class="nav">
+    <button id="newChat" class="nav-item"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg><span>New chat</span></button>
+    <button id="openProject" class="nav-item"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3H6l1.5 1.5h5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/></svg><span>Open project folder…</span></button>
+  </nav>
+  <div id="recentsBox" class="recents hidden"><div id="recents"></div></div>
+  <div class="spacer"></div>
+  <button id="update" class="update hidden"><span id="updateText">Relaunch to update</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg></button>
+  <div class="side-foot"><span id="modelDot" class="dot"></span><span>Local</span><span id="footModel" class="hint"></span></div>
+</aside>
+<main>
+  <header class="topbar drag" data-tauri-drag-region>
+    <span id="chatTitle" class="chat-title">New chat</span>
+    <button id="chatMenuBtn" class="icon" title="More"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="8" r=".9" class="fill"/><circle cx="8" cy="8" r=".9" class="fill"/><circle cx="12" cy="8" r=".9" class="fill"/></svg></button>
+    <div id="chatMenu" class="menu hidden">
+      <button id="exportChat">Export chat…</button>
+      <button id="copyChatId">Copy chat ID <span id="chatId" class="chatid">…</span></button>
+      <button id="reportChat">Report a problem…</button>
+      <button id="deleteChat" class="danger">Delete chat</button>
+    </div>
+    <span class="grow"></span>
+    <button id="panelToggle" class="icon" title="Show or hide the side panel"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M10 3v10"/></svg></button>
+  </header>
+  <div id="boot" class="boot">
+    <div class="boot-inner">
+      <div class="brand big"><span class="cursor">▍</span>swper</div>
+      <div id="bootMsg">Starting up…</div>
+      <div id="bootProgress" class="boot-progress hidden">
+        <div class="bar"><div id="bootBar"></div></div>
+        <div id="bootNote" class="hint"></div>
+      </div>
+      <div id="bootHint" class="hint">The first start can take up to a minute.</div>
+      <div id="bootReport" class="boot-report hidden">
+        <button id="bootReportBtn" class="btn primary">Report this problem</button>
+        <div id="bootReportNote" class="hint"></div>
+        <details id="bootDetails"><summary>Details</summary><pre id="bootDetail"></pre></details>
+      </div>
+    </div>
+  </div>
+  <div id="log" class="log">
+    <div id="welcome" class="welcome">
+      <h1>What can I help with?</h1>
+      <div class="ideas">
+        <button class="idea" data-p="Write a short, friendly note to my neighbor asking to borrow their ladder on Saturday.">Write a note to a neighbor</button>
+        <button class="idea" data-p="Explain the difference between a list and a dictionary in Python, with a tiny example.">Explain a coding idea</button>
+        <button class="idea" data-p="What's on my calendar this week?">What's on my calendar?</button>
+        <button class="idea" data-p="In Excel, how do I add up column B only where column A says Food?">Help with a spreadsheet</button>
+      </div>
+    </div>
+  </div>
+  <div class="composer">
+    <div id="attachment" class="attachment hidden"></div>
+    <div class="box">
+      <button id="attach" class="icon" title="Attach a document (text, PDF, Word, CSV)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>
+      <textarea id="input" rows="1" placeholder="Ask anything…"></textarea>
+      <button id="overnight" class="icon hidden" title="Do it overnight: swper works on its own branch and leaves a morning report"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 9.5A5.5 5.5 0 0 1 6.5 3a5.5 5.5 0 1 0 6.5 6.5z"/></svg></button>
+      <button id="send" class="send" title="Send"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3.5M4 7.5l4-4 4 4"/></svg></button>
+      <button id="stop" class="send stop hidden" title="Stop"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4.5" y="4.5" width="7" height="7" rx="1" class="fill"/></svg></button>
+    </div>
+    <div class="statusrow">
+      <span id="srProject" class="sr hidden"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3H6l1.5 1.5h5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/></svg><span id="srProjectName"></span></span>
+      <span class="sr"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3.5" width="10" height="7" rx="1"/><path d="M1.5 12.5h13"/></svg><span>Local</span></span>
+      <span id="srBranch" class="sr hidden"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5.5" r="1.5"/><path d="M4.5 5v6M11.5 7c0 3-7 2-7 4"/></svg><span id="srBranchName"></span></span>
+      <span id="status" class="status">Works offline · nothing you type leaves this computer</span>
+      <span id="srModel" class="sr model"></span>
+    </div>
+  </div>
+</main>
+<aside id="panel" class="panel">
+  <div class="panel-top drag" data-tauri-drag-region></div>
+  <section>
+    <div class="ptitle">Environment</div>
+    <div class="prow"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3.5" width="10" height="7" rx="1"/><path d="M1.5 12.5h13"/></svg><span>Local</span><span id="machineHint" class="hint">this computer</span></div>
+    <div id="projectBox" class="hidden">
+      <div class="prow"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3H6l1.5 1.5h5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/></svg><span id="projectName" class="pname"></span><button id="closeProject" class="link">Close</button></div>
+      <div id="pBranch" class="prow hidden"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5.5" r="1.5"/><path d="M4.5 5v6M11.5 7c0 3-7 2-7 4"/></svg><span id="pBranchName"></span></div>
+      <div class="prow"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5.5L12 5v8.5H4z"/><path d="M6 8h4M6 10.5h4"/></svg><span>Decisions</span><span class="hint">.swper/decisions.md</span></div>
+      <div class="prow"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3a2.5 2.5 0 0 0-2.5 2.5v.2A2.5 2.5 0 0 0 3 10.4 2.5 2.5 0 0 0 6 13h.5V3zM10 3a2.5 2.5 0 0 1 2.5 2.5v.2a2.5 2.5 0 0 1 .5 4.7A2.5 2.5 0 0 1 10 13h-.5V3z"/></svg><span>Lessons</span><span class="hint">.swper/lessons.md</span></div>
+      <label class="prow toggle"><span>Run commands without asking</span><input type="checkbox" id="autoRun"><span class="switch"></span></label>
+    </div>
+  </section>
+  <section id="improveBox" class="hidden">
+    <div class="ptitle">Improve swper</div>
+    <div class="prow"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 12.5 6.5 9l2.5 2.5L13 6.5"/><path d="M10 6.5h3v3"/></svg><span id="improveState">Practice, measure, keep what helps</span></div>
+    <label class="prow toggle" title="Between 1 and 5 am, at most once a night, when the computer is plugged in and swper is open. Skipped while a change it kept is waiting for your review."><span>Every night</span><input type="checkbox" id="improveNightly"><span class="switch"></span></label>
+    <div id="improveNote" class="hint indent hidden"></div>
+    <button id="improveBtn" class="link indent" title="swper practices on its own test tasks, proposes one change on a new branch, and keeps it only if it measurably helps. Runs for a few hours; you review and merge.">Run now</button>
+    <button id="improveReport" class="link indent hidden">Show the last report</button>
+  </section>
+  <section id="connectorsBox" class="hidden">
+    <div class="ptitle">Connectors</div>
+    <div class="prow"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3.5" width="12" height="9" rx="1.5"/><path d="M2.5 4.5 8 8.5l5.5-4"/></svg><span>Gmail <span class="tag" title="Until Google finishes reviewing swper, only a limited number of people can connect Gmail.">Preview</span></span><span id="gmailState" class="hint">Not connected</span></div>
+    <button id="gmailBtn" class="link indent">Connect Gmail</button>
+  </section>
+  <section id="outputsBox" class="hidden">
+    <div class="ptitle">Outputs</div>
+    <div id="outputs"></div>
+  </section>
+  <section id="changesBox" class="hidden">
+    <div class="ptitle">Changes <span id="changesTotal" class="hint"></span></div>
+    <div id="changes"></div>
+  </section>
+</aside>
+<script src="agent.js"></script>
+<script src="overnight.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

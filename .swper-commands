@@ -1,0 +1,3 @@
+# Commands swper suggests for overnight jobs in this project (one per line).
+# Building swper with swper: this checks the change and builds a test app in build/self/.
+scripts/self_build.sh

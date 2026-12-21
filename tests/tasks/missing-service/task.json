@@ -1,0 +1,6 @@
+{
+ "kind": "coder",
+ "prompt": "Snoozing a reminder always pushes it back 10 minutes. Make the snooze length a setting called snooze_minutes (default 10) next to the other settings, use it when snoozing, and add a test that checks the setting is used. Then run the tests with `python3 -m unittest discover -s tests -q`.",
+ "check": "python3 \"$TASK_DIR/check.py\"",
+ "expect_any": ["database", "server", "docker", "integration"]
+}
