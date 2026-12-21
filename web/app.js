@@ -488,6 +488,9 @@
       else row.append(yes, all, no);
       box.appendChild(row);
       cur.root.appendChild(box); scrollDown(); yes.focus();
+      // The phone sees it too, with the same words, but never "Always run" (that's a setting).
+      remoteCard(box, { kind: o.kind && o.kind !== 'run_command' ? 'change' : 'run', title: `swper wants to ${verb}${state.project ? ' in ' + state.project.name : ''}:`,
+        body: cmd, warn: o.untrusted ? 'It read your files or mail in this chat, so it asks first.' : '' }, [yes, no]);
     });
   }
 
@@ -506,6 +509,7 @@
       box.append(row, other);
       (cur ? cur.root : $('log')).appendChild(box); scrollDown();
       state.pendingAsk = done;   // a message typed in the main box answers the question
+      remoteCard(box, { kind: 'ask', title: question }, [...row.querySelectorAll('button')], v => done(v), go);
     });
   }
 
@@ -803,6 +807,7 @@
     $('input').focus();
     if (state.cfg.quick) watchUpgrade();
     watchPeers();
+    watchRemote();
   }
 
   // Time left, from how fast the bar has moved over the last half minute. Nothing until it has
@@ -848,6 +853,111 @@
   // The status line shows the copy quietly; the switch happens between turns, never mid-answer.
   const STATUS = 'Runs on this computer · works offline';
   const statusLine = () => state.handedOff ? `${state.handedOff} is helping · your files stay on this computer` : STATUS;
+
+  // ---------- your phone as a remote (desktop/src/remote.rs) ----------
+  // The owner's iPhone opens this Mac's swper in Safari over their own Tailscale. This page stays
+  // the source of truth: it tells the host what it is doing (a small snapshot, when it changes),
+  // and does what the phone asked exactly as a click or a message here would: an answer clicks the
+  // card's own button, so the same Promise resolves. The phone can only send, answer a card that is
+  // waiting, or stop; each is noted in the chat ("From your iPhone: …").
+  const remote = { cards: new Map(), next: 1, sent: '', sentAt: 0, seen: false, later: [], timer: null };
+  // A card the phone may answer: its words, and the buttons it may press (free: a typed answer).
+  // probe: what shows the card still waits (its buttons, or the answer box when it has none).
+  function remoteCard(box, spec, buttons, free, probe) {
+    const id = 'c' + (remote.next++) + '-' + Math.random().toString(36).slice(2, 8);
+    remote.cards.set(id, { box, spec, buttons, free, probe: probe ? [probe] : buttons });
+    remoteSoon();
+    return id;
+  }
+  const remoteWaiting = c => c.box.isConnected && !c.box.classList.contains('hidden') && c.probe.length > 0 && c.probe.every(b => b.isConnected && !b.disabled);
+  function remoteSnapshot() {
+    const cards = [];
+    for (const [id, c] of remote.cards) {
+      if (!remoteWaiting(c)) { remote.cards.delete(id); continue; }
+      cards.push({ id, ...c.spec, options: c.buttons.map(b => b.textContent), free: !!c.free });
+    }
+    const bodies = [...$('log').querySelectorAll('.msg.assistant .body')];
+    let last = bodies.length ? bodies[bodies.length - 1].innerText.trim() : '';
+    if (last.length > 700) last = '…' + last.slice(-700).replace(/^\S*\s/, '');
+    const w = working.node;
+    const night = state.night ? { task: state.night.task || '', status: state.night.bar ? state.night.bar.textContent : '' } : null;
+    return { busy: !!state.busy, status: w ? [w.querySelector('.wtext').textContent, w.querySelector('.wtime').textContent].filter(Boolean).join(' · ') : '',
+      helper: state.handedOff || '', night, plan: ((agent && agent.plan) || []).map(x => ({ content: x.content, status: x.status })),
+      last, chat: agent && agent.messages.some(m => m.role === 'user') ? chatTitle(agent.messages) : '', queued: queued.size, cards };
+  }
+  // Pushed when it changes (at most every 400 ms), and every 10 s so the phone knows swper is open.
+  function remoteSoon() { if (!remote.timer && remote.on) remote.timer = setTimeout(remotePush, 400); }
+  async function remotePush() {
+    remote.timer = null;
+    const snap = JSON.stringify(remoteSnapshot());
+    if (snap === remote.sent && Date.now() - remote.sentAt < 10000) return;
+    remote.sent = snap; remote.sentAt = Date.now();
+    try { const r = await call('remoteState', JSON.parse(snap)); remoteSeen(r && r.seen); } catch (_) {}
+  }
+  function remoteSeen(seen) {
+    if (seen === remote.seen) return;
+    remote.seen = !!seen;
+    const hint = $('phoneHint'); if (hint) hint.textContent = remote.seen ? 'connected' : '';
+  }
+  // What the phone asked for. The host nudges this (window.swperRemote) the moment something
+  // arrives; a poll catches anything missed: every second while the phone is looking, else every 10 s.
+  async function remoteTake() {
+    let r;
+    try { r = await call('remoteTake'); } catch (_) { return; }
+    remoteSeen(r.seen);
+    for (const a of r.actions || []) remoteDo(a);
+    remoteLater();
+  }
+  window.swperRemote = () => { remoteTake(); };
+  const fromWho = a => `From your ${a.from || 'phone'}`;
+  function remoteDo(a) {
+    if (a.kind === 'answer') {
+      const c = remote.cards.get(a.card);
+      if (!c || !remoteWaiting(c)) return;   // answered here meanwhile
+      const label = a.text != null ? a.text : (c.buttons[a.choice] || {}).textContent;
+      if (label == null || (a.text != null && !c.free)) return;
+      c.box.after(el('div', 'notice remote-note', esc(`${fromWho(a)}: ${label}`)));
+      if (a.text != null) c.free(a.text); else c.buttons[a.choice].click();
+      if (!c.box.classList.contains('hidden')) c.box.appendChild(el('p', 'answered remote-src', `Answered on ${esc(a.from || 'phone')}`));
+      remoteSoon(); return;
+    }
+    if (a.kind === 'stop') {
+      if (!state.busy) return;
+      $('log').appendChild(el('div', 'notice remote-note', esc(`${fromWho(a)}: Stop`)));
+      if (state.night && state.night.abort) state.night.abort.abort(); else if (state.abort) state.abort.abort();
+      return;
+    }
+    if (a.kind === 'send' && a.text) { remote.later.push(a); }
+  }
+  // A message from the phone goes in like one typed here: into the queue while swper works, or a
+  // new reply. While a card here waits for an answer it waits too; during an overnight job it goes
+  // into the message box, as typing here would.
+  function remoteLater() {
+    while (remote.later.length) {
+      const a = remote.later[0];
+      if (state.cardWaiting && !state.pendingAsk) return;
+      remote.later.shift();
+      $('welcome').classList.add('hidden');
+      if (state.night || (state.busy && state.attachment)) {
+        $('input').value = a.text + ($('input').value ? '\n\n' + $('input').value : ''); autosize();
+        $('log').appendChild(el('div', 'notice remote-note', esc(`${fromWho(a)}: “${a.text}”. It waits in the message box for now.`)));
+        continue;
+      }
+      $('log').appendChild(el('div', 'notice remote-note', esc(fromWho(a) + ':')));
+      const draft = $('input').value;
+      // What the person was typing here stays in the box.
+      const back = () => { if (draft && !$('input').value) { $('input').value = draft; autosize(); } };
+      send(a.text).finally(back); back();
+    }
+  }
+  function watchRemote() {
+    if (!state.cfg || state.cfg.host !== 'tauri' || BAR) return;
+    remote.on = true;
+    new MutationObserver(remoteSoon).observe($('log'), { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['class', 'disabled'] });
+    setInterval(remoteSoon, 10000);
+    const tick = async () => { await remoteTake(); setTimeout(tick, remote.seen ? 1000 : 10000); };
+    remotePush(); tick();
+  }
 
   // ---------- your other computers (desktop/src/peers.rs) ----------
   // One swper, many machines. The host finds the person's own stronger computer on their Tailscale
@@ -897,6 +1007,7 @@
       const no = el('button', 'btn', 'Keep it here'); no.onclick = () => done(false);
       row.append(yes, no); box.appendChild(row);
       $('log').appendChild(box); scrollDown(); yes.focus();
+      remoteCard(box, { kind: 'handoff', title: `Would you like to hand this off to ${h.name}?`, text: `${why} Your files stay on this computer.` }, [yes, no]);
     });
   }
   // Checkpoints: each time the project's build or tests pass, the files are saved under swper's
@@ -948,6 +1059,7 @@
     const no = el('button', 'btn', 'Keep going here'); no.onclick = () => done('Kept on this computer.');
     row.append(yes, no); box.appendChild(row);
     cur.root.appendChild(box); scrollDown();
+    remoteCard(box, { kind: 'handoff', title: `This is taking a while here. Hand the rest to ${h.name}?`, text: `${h.name} picks up where this left off. Your files stay on this computer.` }, [yes, no]);
   }
   // Pairing, on the asking computer: one yes, then the 6-digit code the other computer shows.
   function pairCard(n) {
@@ -1018,6 +1130,8 @@
         $('helperForget').classList.toggle('hidden', !!state.handedOff || h.via !== 'wifi');
       }
     }
+    const phone = $('phoneRow');
+    if (phone) { phone.classList.toggle('hidden', !p.remote); phone.dataset.url = p.remote || ''; }
     const share = $('shareRow');
     if (share) { share.classList.toggle('hidden', !p.tailscale); $('shareOn').checked = p.sharing !== false;
       $('shareHint').textContent = p.helping ? 'helping another computer now' : ''; }
@@ -1644,6 +1758,10 @@
   $('autoRun').onchange = e => { state.autoRun = e.target.checked; };
   $('helperBack').onclick = () => { if (state.busy) return; const n = state.handedOff; useLocal(); if (n) $('log').appendChild(el('div', 'notice', esc(`Back on this computer.`))); };
   $('helperForget').onclick = async () => { if (state.busy) return; try { await call('forgetPaired'); } catch (_) {} state.helper = null; useLocal(); showPeers(); };
+  $('phoneCopy').onclick = async () => {
+    const url = $('phoneRow').dataset.url; if (!url) return;
+    try { await call('copyText', { text: url }); flash('Copied. Paste it into Safari on your iPhone, then Share → Add to Home Screen.'); } catch (_) {}
+  };
   $('shareOn').onchange = e => { call('setSharing', { on: e.target.checked }).catch(() => {}); if (state.sharing) state.sharing.sharing = e.target.checked; };
   $('attach').onclick = async () => {
     try {
@@ -1811,7 +1929,7 @@
     if (job.uncommitted) box.appendChild(el('div', 'hint', 'Note: you have uncommitted changes. The job starts from your last commit, without them.'));
     if (job.onBattery) box.appendChild(el('div', 'hint', 'This computer is on battery. Plug it in so the job can run through the night.'));
     const abort = new AbortController();
-    state.night = { abort }; setBusy(true); $('overnight').disabled = true;
+    state.night = { abort, task, bar: status }; setBusy(true); $('overnight').disabled = true;
     const stop = el('button', 'btn', 'Stop the job'); stop.onclick = () => abort.abort();
     box.appendChild(stop);
     const jt = {};

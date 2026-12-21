@@ -160,6 +160,14 @@ small model finishes the task, and swper tunes itself to whatever it lands on.
   - get a notification when swper needs a decision, finishes, or gets stuck
   - pairing: scan a QR code shown by swper once; the phone holds a per-device key that can be revoked
   - swper machines expose this only on a private or local network, never the open internet
+  - *Done, with no app to install: the owner's iPhone or iPad on their Tailscale opens
+    `http://<Mac's name>:47823/remote` in Safari (Add to Home Screen makes it an app icon). It shows
+    what swper is doing (status line, task list, "BIGRIG is helping", the overnight job), the last
+    reply, and the waiting cards (run this? apply this change? questions, hand off to BIGRIG) with
+    the Mac's own buttons; it sends a message (queued like typing on the Mac) and stops. Owners
+    only, same rule as BIGRIG; see "Your phone" in CONTRIBUTING.md. Still to come: notifications
+    (needs an app or Web Push), one machine's page listing the others, and the same Wi-Fi without
+    Tailscale.*
 - **Long jobs on another machine.** Start a task on a strong desktop from the Mac or phone, leave, and come back to the result.
 - **Parity with daily coding use:** held-out tasks reach the "about 8 of 10" bar below.
 

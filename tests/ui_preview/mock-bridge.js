@@ -79,7 +79,7 @@
     readMail: () => { throw new Error('not found'); },
     // &helper=1: one of the person's own stronger computers is on their Tailscale (peers.rs).
     // It answers through the same local model here, standing in for BIGRIG.
-    peers: () => ({ tailscale: true, sharing: true, serving: true, helping: 0,
+    peers: () => ({ tailscale: true, sharing: true, serving: true, helping: 0, remote: q.has('remote') ? 'http://my-mac.tail1234.ts.net:47823/remote' : null,
       nearby: q.has('pair') && !paired ? [{ id: 'b'.repeat(32), name: 'BIGRIG' }] : [],
       helper: q.has('helper') || paired ? { name: 'BIGRIG', port: window.__LOCAL.port, key: window.__LOCAL.key, why: 'faster', context: 131072, via: paired ? 'wifi' : 'tailscale' } : null }),
     setSharing: a => { console.log('sharing', a.on); return true; },
@@ -90,6 +90,11 @@
     checkpoint: a => { console.log('checkpoint', a.label); return { id: 'c'.repeat(40), new: true }; },
     checkpointRestore: a => { console.log('restore', a.id); return { restored: a.id, undo: 'd'.repeat(40) }; },
     forgetPaired: () => { paired = false; return true; },
+    // &remote=1: the phone remote (desktop/src/remote.rs). The page pushes what it is doing to
+    // window.__remoteState; a stand-in phone puts actions in window.__remoteActs and calls
+    // window.swperRemote(), as the host does.
+    remoteState: a => { window.__remoteState = a; return { seen: q.has('remote') }; },
+    remoteTake: () => { const actions = window.__remoteActs || []; window.__remoteActs = []; return { actions, seen: q.has('remote') }; },
     // The quick bar (index.html?bar=1) and the menu-bar item: only logged here.
     activity: a => { console.log('activity', JSON.stringify(a)); return true; },
     barSize: a => { document.documentElement.dataset.barHeight = a.height; return true; },
@@ -98,7 +103,7 @@
     saveChat: a => { console.log('saveChat', a.id || '(current)', a.historyOnly ? 'history only' : ''); return true; },
     config: () => ({ port: window.__LOCAL.port, key: window.__LOCAL.key, error: '', running: true, log: '', model: quick || tier === 'small' ? 'Qwen_Qwen3.5-4B-IQ4_XS' : 'Qwen_Qwen3.5-9B-Q6_K', quick, tier, context: tier === 'small' ? 8192 : 32768, version: '0.1.0', os: 'Version 26.2', memoryGB, canReport: true, machine: { model: 'Qwen_Qwen3.5-9B-Q6_K.gguf', context: 32768, gpuBusy: q.has('busy'), measured: { writePerSecond: q.has('busy') ? 3 : 55 }, reasons: ['Example reason from the mock.'] },
       // ?tauri shows the Developer mode switch; ?custom shows it on.
-      host: q.has('tauri') || q.has('custom') ? 'tauri' : undefined, custom: q.has('custom'), customDir: '/Users/you/Library/Application Support/swper/custom', customBase: '0.1.0' }),
+      host: q.has('tauri') || q.has('custom') || q.has('remote') ? 'tauri' : undefined, custom: q.has('custom'), customDir: '/Users/you/Library/Application Support/swper/custom', customBase: '0.1.0' }),
     pickFolder: () => ({ path: '/demo/pager', name: 'pager' }),
     closeFolder: () => true,
     pickDocument: () => null,
