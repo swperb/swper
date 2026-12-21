@@ -28,6 +28,18 @@
     known: h => { try { return JSON.parse(localStorage.getItem(NOTES_KEY) || '[]').includes(h); } catch (_) { return false; } },
     add: h => { try { const a = JSON.parse(localStorage.getItem(NOTES_KEY) || '[]').filter(x => x !== h); a.push(h); localStorage.setItem(NOTES_KEY, JSON.stringify(a.slice(-300))); } catch (_) {} },
   };
+  // Things said once per computer (the privacy line, a permission heads-up), kept in localStorage.
+  const once = {
+    seen: k => { try { return localStorage.getItem('swper.once.' + k) === '1'; } catch (_) { return false; } },
+    mark: k => { try { localStorage.setItem('swper.once.' + k, '1'); } catch (_) {} },
+  };
+  // The first two chats get the first-run guidance (agent.js FIRST_RUN); after that it costs
+  // reliability on a small model for nothing.
+  function firstRunChat() {
+    let n = 0; try { n = +localStorage.getItem('swper.chatsStarted') || 0; localStorage.setItem('swper.chatsStarted', String(n + 1)); } catch (_) {}
+    return n < 2;
+  }
+  const onMac = () => !state.cfg || state.cfg.host !== 'tauri' || state.cfg.os === 'macos';
   async function askYesNo(message, ok = 'OK') {
     if (window.__TAURI_INTERNALS__) { try { return !!(await call('ask', { message, ok })); } catch (e) { console.error('ask failed', e); return false; } }
     return confirm(message);
@@ -103,7 +115,8 @@
     $('welcome').classList.add('hidden');
     const root = el('div', 'msg assistant');
     $('log').appendChild(root);
-    cur = { root, group: null, live: null, text: '', thinking: null, counts: { read: 0, change: 0, run: 0 }, edits: [], lastRun: null };
+    cur = { root, group: null, live: null, text: '', thinking: null, counts: { read: 0, change: 0, run: 0 }, edits: [], lastRun: null,
+      found: new Map(), personal: new Set() };
     return cur;
   }
   // The live line at the end of the chat while swper works: what it is doing, and for how long.
@@ -113,7 +126,7 @@
       working.node = el('div', 'working', '<span class="dots"><i></i><i></i><i></i></span><span class="wtext"></span><span class="wtime"></span>');
       working.start = Date.now(); working.timer = setInterval(tickWorking, 1000);
     }
-    working.node.querySelector('.wtext').textContent = text;
+    if (!(working.slowUntil > Date.now())) working.node.querySelector('.wtext').textContent = text;
     tickWorking();
     if ($('log').lastChild !== working.node) $('log').appendChild(working.node);   // always last
     scrollDown();
@@ -121,6 +134,12 @@
   function tickWorking() {
     if (!working.node) return;
     const t = Math.floor((Date.now() - working.start) / 1000);
+    // A slow computer: say so once, plainly, and keep showing it working.
+    if (t >= 20 && cur && !cur.text && !state.saidSlow) {
+      state.saidSlow = true;
+      working.node.querySelector('.wtext').textContent = 'Still working. This computer takes a little longer, but it’s on it';
+      working.slowUntil = Date.now() + 15000;
+    }
     working.node.querySelector('.wtime').textContent = t < 60 ? `${t}s` : `${Math.floor(t / 60)}m ${t % 60}s`;
   }
   function hideWorking() { if (working.node) { clearInterval(working.timer); working.node.remove(); working.node = null; } }
@@ -236,6 +255,7 @@
         if (!cur.live) { cur.live = el('div', 'body'); cur.root.appendChild(cur.live); cur.text = ''; cur.group = null; }
         cur.text += e.text; cur.live.innerHTML = md(cur.text); scrollDown(); break;
       case 'tool_start': {
+        permissionHeadsUp(e.name);
         // Text before a step stays in view; the step joins the current run of steps.
         showWorking((DOING[e.name] || (() => 'Working'))(e.args || {})); cur.live = null; cur.text = '';
         const g = group();
@@ -250,6 +270,8 @@
         if (!item) { item = { id: e.id, name: e.name, args: e.args || {} }; g.items.push(item); }
         item.done = true; item.ok = e.ok;
         if ((e.name === 'edit_file' || e.name === 'write_file') && e.ok) addOutput(e.args.path);
+        if (e.files) for (const f of e.files) cur.found.set(f.path, f);
+        if (['find_my_files', 'calendar_events', 'search_mail'].includes(e.name)) cur.personal.add(e.name);
         showWorking('Thinking');
         const d = [...cur.root.querySelectorAll('details.tool')].find(x => x.dataset.id === e.id) || g.steps.appendChild(el('details', 'tool', `<summary><span>${esc(e.name)}</span><span class="st"></span></summary>`));
         const st = d.querySelector('.st');
@@ -333,11 +355,75 @@
       }
       cur.root.appendChild(bar);
     }
+    foundCards();
+    privacyLine();
     if (state.offerGmailAfter) {
       state.offerGmailAfter = false;
       if (!state.mailAsked) { state.mailAsked = true; gmailCard(cur.root, { after: true }); }
     }
     scrollDown();
+  }
+
+  // ---------- the person's own things: shown, not described ----------
+  // One line before macOS asks for a permission, so the system prompt isn't a surprise. Once each.
+  function permissionHeadsUp(tool) {
+    if (!onMac() || !cur) return;
+    const mail = tool === 'search_mail' && !state.gmail.connected;
+    const say = { find_my_files: ['files', 'macOS may ask once for each folder swper looks in, like Documents. That only lets it look; it can’t change anything.'],
+      calendar_events: ['calendar', 'To look in your calendar, macOS will ask you once.'] }[tool] || (mail ? ['mail', 'To look in Apple Mail, macOS will ask you once.'] : null);
+    if (!say || once.seen('perm.' + say[0])) return;
+    once.mark('perm.' + say[0]);
+    cur.root.appendChild(el('div', 'notice', esc(say[1])));
+  }
+
+  // The files the answer names, as cards: a picture of each, where it is, and one click to it.
+  function foundCards() {
+    if (!cur.found.size) return;
+    const said = [...cur.root.querySelectorAll('.body')].map(b => b.textContent).join(' ').toLowerCase();
+    const name = p => base(p).toLowerCase();
+    const stem = p => name(p).replace(/\.[a-z0-9]{1,5}$/, '');
+    const named = [...cur.found.values()].filter(f => said.includes(name(f.path)) || (stem(f.path).length > 3 && said.includes(stem(f.path)))).slice(0, 3);
+    if (!named.length) return;
+    const box = el('div', 'found');
+    for (const f of named) box.appendChild(fileCard(f));
+    cur.root.appendChild(box);
+    // After the first find: one next step that builds on it.
+    if (!once.seen('firstFind')) {
+      once.mark('firstFind');
+      const next = el('div', 'nextstep', '<span>Next, try asking about your week:</span>');
+      const b = el('button', 'idea', 'What’s on my calendar this week?');
+      b.onclick = () => { next.remove(); send('What’s on my calendar this week?'); };
+      next.appendChild(b); cur.root.appendChild(next);
+    }
+  }
+  function fileCard(f) {
+    const card = el('div', 'fcard');
+    const img = el('img', 'thumb icon'); img.alt = '';
+    const where = String(f.path).replace(/^~\//, '').split('/').slice(0, -1).join(' › ') || 'your home folder';
+    const when = (d => isNaN(d) ? '' : d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }))(new Date(String(f.modified) + 'T12:00:00'));
+    const meta = el('div', 'fmeta', `<div class="fname">${esc(base(f.path))}</div><div class="fwhere">in ${esc(where)}${when ? ' · changed ' + esc(when) : ''}</div>`);
+    const row = el('div', 'actions');
+    const open = el('button', 'btn primary', 'Open');
+    const show = el('button', 'btn', onMac() ? 'Show in Finder' : 'Show in folder');
+    const act = action => async () => { try { await call('foundFile', { path: f.path, action }); } catch (err) { meta.querySelector('.fwhere').textContent = err.message; } };
+    open.onclick = act('open'); show.onclick = act('reveal');
+    row.append(open, show); card.append(img, meta, row);
+    call('foundFile', { path: f.path, action: 'thumb' }).then(src => { if (src) { img.src = src; if (!/^data:image\/png/.test(src) || /\.(jpe?g|png|heic|gif|webp|tiff?)$/i.test(f.path)) img.classList.remove('icon'); } else img.remove(); }).catch(() => img.remove());
+    return card;
+  }
+  // Right after swper first looks through their things: where that happened, once, and true.
+  // Files, calendar and Apple Mail are read on this computer; Gmail comes from Google's servers.
+  function privacyLine() {
+    const p = cur.personal;
+    if (!p.size) return;
+    const gmail = p.has('search_mail') && state.gmail.connected;
+    if (gmail && !once.seen('privacy.gmail')) {
+      once.mark('privacy.gmail');
+      cur.root.appendChild(el('div', 'notice', 'Your email was read on this computer, not by someone else’s AI.'));
+    } else if (!gmail && !once.seen('privacy.local')) {
+      once.mark('privacy.local');
+      cur.root.appendChild(el('div', 'notice', 'That search ran on this computer. Nothing was sent anywhere.'));
+    }
   }
 
   // Asks the user before a command runs. After swper has read the person's own files or mail
@@ -369,7 +455,7 @@
       const done = v => { state.pendingAsk = null; box.querySelectorAll('button,textarea').forEach(b => b.disabled = true); row.remove(); other.remove(); box.appendChild(el('p', 'answered', 'You chose: ' + esc(v))); box.classList.add('done'); saveSoon(); resolve(v); };
       options.forEach((o, i) => { const b = el('button', i ? 'btn' : 'btn primary', esc(o)); b.onclick = () => done(o); row.appendChild(b); });
       const other = el('div', 'other');
-      const ta = el('textarea'); ta.rows = 2; ta.placeholder = 'Or type another answer…';
+      const ta = el('textarea'); ta.rows = 2; ta.placeholder = options.length ? 'Or type another answer…' : 'Type a word or two…';
       const go = el('button', 'btn', 'Send answer'); go.onclick = () => { if (ta.value.trim()) done(ta.value.trim()); };
       ta.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); go.click(); } };
       other.append(ta, go);
@@ -409,10 +495,18 @@
     else {
       const u = el('div', 'msg user');
       if (label) u.appendChild(el('div', 'attachname', esc(label)));
-      u.appendChild(el('div', 'bubble', esc(text)));
+      u.appendChild(el('div', 'bubble', esc(o.shown || text)));
       $('log').appendChild(u);
     }
     $('input').value = ''; autosize();
+    // Too vague to search ("find my photo"): one short question back, then search with both.
+    const vague = o.question || (!state.project && !label && !o.note ? SwperAgent.vagueFind(text) : '');
+    if (vague) {
+      state.cardWaiting = true;
+      let answer;
+      try { cur = null; answer = await ask(vague, []); } finally { state.cardWaiting = false; }
+      full = o.question ? (/^(find|where|search|look|my|the|a)\b/i.test(answer) ? answer : 'Find my ' + answer) : `${text}: ${answer}`;
+    }
     startAssistant();
     setBusy(true);
     // A question about their mail, with Gmail not connected yet: offer it first, once per chat.
@@ -428,7 +522,11 @@
     catch (err) {
       failed = true;
       if (state.abort.signal.aborted) cur.root.appendChild(el('div', 'notice', 'Stopped.'));
-      else cur.root.appendChild(el('div', 'err', 'Something went wrong: ' + esc(err.message)));
+      else {
+        const box = el('div', 'err', 'That didn’t work. Try asking again; if it keeps happening, use Help → Report a Problem.');
+        const d = el('details', '', '<summary>Details</summary>'); d.appendChild(el('pre', '', esc(err.message))); box.appendChild(d);
+        cur.root.appendChild(box);
+      }
       // keep the conversation valid for the next turn
       const last = agent.messages[agent.messages.length - 1];
       if (last && last.tool_calls) {
@@ -503,7 +601,7 @@
   function setBusy(b) {
     // While working, Stop shows beside Send: a message sent then is queued (see queueMessage).
     state.busy = b; $('stop').classList.toggle('hidden', !b);
-    $('input').placeholder = b ? 'Send a message: swper reads it at its next step…' : (state.project ? 'Ask about the code, paste an error, or describe a change…' : 'Ask anything…');
+    $('input').placeholder = b ? 'Send a message: swper reads it at its next step…' : (state.project ? 'Ask about the code, paste an error, or describe a change…' : PLACEHOLDER);
     saveChat().then(() => renderRecents());   // working / not working, right away; Recents shows the chat
     // Live editing: the app holds reloads and restarts while swper is working (see swperBeforeReload).
     if (state.cfg && state.cfg.dev) call('devBusy', { busy: b || !!state.night }).catch(() => {});
@@ -521,39 +619,60 @@
     state.outputs = new Set(); renderOutputs(); hideWorking();
     [...$('log').children].forEach(n => { if (n.id !== 'welcome') n.remove(); });   // messages, notices and cards
     $('welcome').classList.remove('hidden');
-    $('welcome').querySelector('h1').textContent = state.project ? `Working in ${state.project.name}. What should we do?` : 'What can I help with?';
-    $('input').placeholder = state.project ? 'Ask about the code, paste an error, or describe a change…' : 'Ask anything…';
+    $('welcome').querySelector('h1').textContent = state.project ? `Working in ${state.project.name}. What should we do?` : 'Ask your computer anything.';
+    $('input').placeholder = state.project ? 'Ask about the code, paste an error, or describe a change…' : PLACEHOLDER;
+    agent.firstRun = !state.project && firstRunChat(); agent.refreshSystem();
+    welcomeNote();
     saveChat();   // a new chat replaces the saved one
     if (typeof renderRecents === 'function') renderRecents(false);
+  }
+
+  const PLACEHOLDER = 'Ask your computer anything, like “where’s my lease?”';
+  // On a computer that runs the lighter model: say so once, kindly, without a spec sheet.
+  function welcomeNote() {
+    const n = $('welcomeNote'), tier = state.cfg && state.cfg.tier;
+    const show = !state.project && (tier === 'small' || tier === 'tiny') && !once.seen('tierNote');
+    n.classList.toggle('hidden', !show);
+    if (!show) return;
+    n.textContent = tier === 'tiny'
+      ? 'This computer has less memory than most, so swper runs its lightest version here. It’s best at short things: finding a file, a quick question, a short note. Answers come a bit slower.'
+      : 'This computer has less memory than most, so swper runs a lighter version here. Finding files and everyday questions work well; long documents and code work better on a computer with more memory.';
+    once.mark('tierNote');
   }
 
   // ---------- startup ----------
   async function boot() {
     document.body.classList.add('loading');
     if (!bridge) { $('bootMsg').textContent = 'This page is part of the swper app. Open swper to use it.'; return; }
-    // First launch: the shell copies the model out of the disk image; show where it is.
+    // First launch: the shell copies or downloads what swper needs. The person reads one plain
+    // line, a few things they'll be able to ask, and a small percentage with the time left.
+    const bootStart = Date.now();
+    const eta = etaClock();
     for (;;) {
       const st = await call('status');
       if (st.phase === 'ready') break;
       if (st.phase === 'failed') return bootFail(st.message, st.detail);
+      if (st.phase === 'unsupported') return bootUnsupported(st.message);
       const copying = st.phase === 'copying' || st.phase === 'downloading';
       $('bootProgress').classList.toggle('hidden', !copying);
-      $('bootHint').classList.toggle('hidden', st.phase !== 'checking');
+      $('bootHint').classList.toggle('hidden', !(st.phase === 'checking' && Date.now() - bootStart > 5000));
+      bootTeaser(copying);
       if (copying) {
         const pct = Math.floor(st.progress * 100);
-        $('bootMsg').textContent = `Setting up swper. This happens only once. ${pct}%`;
+        $('bootMsg').textContent = 'Getting ready. This happens only once.';
         $('bootBar').style.width = pct + '%';
-        $('bootNote').textContent = st.phase === 'downloading'
-          ? 'Downloading the AI model (about 8 GB) and checking it. Nothing about you is sent. After this, swper works offline.'
-          : 'Copying the AI model onto this computer and checking it. Nothing is downloaded.';
+        const left = eta(st.progress);
+        // quickFirst: the small model comes first, so the wait ends at the bar's end, not after 8 GB.
+        $('bootNote').textContent = [`${pct}%`, left, st.quickFirst ? 'then you can start' : ''].filter(Boolean).join(' · ');
       } else if (st.phase === 'waiting') {
         $('bootMsg').textContent = st.message;
       }
       await new Promise(r => setTimeout(r, copying ? 250 : 500));
     }
+    bootTeaser(false);
     $('bootProgress').classList.add('hidden');
-    $('bootHint').classList.remove('hidden');
-    $('bootMsg').textContent = 'Starting up…';
+    $('bootHint').classList.add('hidden');
+    $('bootMsg').textContent = 'Almost ready…';
     state.cfg = await call('config');
     showModel();
     // The Tauri app on a Mac draws its own title bar (the window buttons sit over the sidebar).
@@ -562,8 +681,8 @@
     const t0 = Date.now();
     for (;;) {
       try { const r = await fetch(base + '/health'); if (r.ok) break; } catch (_) {}
-      if (Date.now() - t0 > 180000) return bootFail('swper\'s AI engine is taking too long to start. Opening swper again often helps; if it doesn\'t, report it and we\'ll fix it.', 'No answer from the model server after 3 minutes. Its log: ' + state.cfg.log);
-      $('bootMsg').textContent = 'Loading the model into memory…';
+      if (Date.now() - t0 > 180000) return bootFail('swper is taking too long to start. Quit it and open it again; if that doesn\'t help, report it and we\'ll fix it.', 'No answer from the model server after 3 minutes. Its log: ' + state.cfg.log);
+      $('bootMsg').textContent = 'Almost ready…';
       await new Promise(r => setTimeout(r, 500));
     }
     // The indexer measures speed just after the model loads; show it once it's in.
@@ -605,10 +724,47 @@
     if (state.cfg.quick) watchUpgrade();
   }
 
+  // Time left, from how fast the bar has moved over the last half minute. Nothing until it has
+  // a fair estimate; rounded, so it doesn't twitch.
+  function etaClock() {
+    const samples = [];
+    return progress => {
+      const now = Date.now();
+      samples.push([now, progress]);
+      while (samples.length > 2 && now - samples[0][0] > 30000) samples.shift();
+      const [t0, p0] = samples[0];
+      if (now - t0 < 5000 || progress <= p0) return '';
+      const secs = (1 - progress) * (now - t0) / 1000 / (progress - p0);
+      if (secs < 60) return 'less than a minute left';
+      const min = Math.round(secs / 60);
+      return min > 90 ? 'more than an hour left' : `about ${min} minute${min === 1 ? '' : 's'} left`;
+    };
+  }
+  // While it gets ready: what swper will do for them, one example at a time.
+  const TEASERS = ["“Where’s my lease?”", "“Find the spreadsheet Dana sent me”", "“What’s on my calendar this week?”", "“Sum up this school form in three lines”"];
+  let teaserTimer = null;
+  function bootTeaser(on) {
+    $('bootTeaser').classList.toggle('hidden', !on);
+    if (on && !teaserTimer) {
+      let i = 0;
+      teaserTimer = setInterval(() => {
+        const ex = $('bootExample'); ex.classList.add('fade');
+        setTimeout(() => { i = (i + 1) % TEASERS.length; ex.textContent = TEASERS[i]; ex.classList.remove('fade'); }, 400);
+      }, 4500);
+    } else if (!on && teaserTimer) { clearInterval(teaserTimer); teaserTimer = null; }
+  }
+  // A computer swper can't run on yet (an Intel Mac): not an error, so no red and no report button.
+  function bootUnsupported(msg) {
+    $('boot').classList.add('calm'); bootTeaser(false);
+    $('bootProgress').classList.add('hidden'); $('bootHint').classList.remove('hidden');
+    $('bootMsg').textContent = msg;
+    $('bootHint').textContent = 'If you have a newer Mac at home, swper works there. Nothing was changed on this one.';
+  }
+
   // ---------- fast start ----------
   // On the first launch a small model answers while the full one copies in the background.
   // The status line shows the copy quietly; the switch happens between turns, never mid-answer.
-  const STATUS = 'Works offline · nothing you type leaves this computer';
+  const STATUS = 'Runs on this computer · works offline';
   async function watchUpgrade() {
     for (;;) {
       let st;
@@ -896,7 +1052,12 @@
   $('input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send($('input').value); } });
   $('input').addEventListener('input', () => { autosize(); saveSoon(); });
   $('newChat').onclick = newChat;
-  document.querySelectorAll('.idea').forEach(b => b.onclick = () => { $('input').value = b.dataset.p; autosize(); $('input').focus(); });
+  // The first screen's suggestions do the thing, on this computer, right away.
+  document.querySelectorAll('#welcome .idea').forEach(b => b.onclick = () => {
+    if (b.dataset.act === 'find') send('Find a file I lost', { question: 'What are you looking for? A word or two is enough, like “lease”, “taxes” or “resume”.' });
+    else if (b.dataset.act === 'attach') $('attach').click();
+    else send(b.dataset.p);
+  });
   function showProject(r) {
     state.project = r;
     $('projectName').textContent = r.name; $('projectName').title = r.path;

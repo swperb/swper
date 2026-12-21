@@ -34,8 +34,8 @@ struct HardwareProfile {
         case 24...: return ("full", 131072)   // 9B, ~11.5 GB
         case 16...: return ("full", 32768)    // 9B, ~8.5 GB
         case 12...: return ("small", 16384)   // 4B, ~4.3 GB
-        case 8...:  return ("small", 8192)    // 4B, ~3.9 GB: leaves macOS room on an 8 GB Mac
-        default:    return ("tiny", 8192)     // 2B, ~2 GB
+        case 8...:  return ("small", 8192)    // 4B, est. ~3.9 GB (not yet measured on an 8 GB Mac)
+        default:    return ("tiny", 8192)     // 2B, est. ~2 GB (not yet measured)
         }
     }
 
