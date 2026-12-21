@@ -82,20 +82,17 @@
       nearby: q.has('pair') && !paired ? [{ id: 'b'.repeat(32), name: 'BIGRIG' }] : [],
       helper: q.has('helper') || paired ? { name: 'BIGRIG', port: window.__LOCAL.port, key: window.__LOCAL.key, why: 'faster', context: 131072, via: paired ? 'wifi' : 'tailscale' } : null }),
     setSharing: a => { console.log('sharing', a.on); return true; },
-<<<<<<< HEAD
     // &pair=1: BIGRIG is on the Wi-Fi, not paired. The code that works is 482913.
     pairStart: () => new Promise(r => setTimeout(() => r({ name: 'BIGRIG' }), 600)),
     pairFinish: a => new Promise((r, x) => setTimeout(() => String(a.code).replace(/\D/g, '') === '482913' ? (paired = true, r({ name: 'BIGRIG' })) : x(new Error("That code didn't match the one on BIGRIG.")), 600)),
     pairDecline: () => true,
     forgetPaired: () => { paired = false; return true; },
-=======
     // The quick bar (index.html?bar=1) and the menu-bar item: only logged here.
     activity: a => { console.log('activity', JSON.stringify(a)); return true; },
     barSize: a => { document.documentElement.dataset.barHeight = a.height; return true; },
     barHide: () => { console.log('bar hidden'); return true; },
     barOpen: a => { console.log('open in swper', a.id); return true; },
     saveChat: a => { console.log('saveChat', a.id || '(current)', a.historyOnly ? 'history only' : ''); return true; },
->>>>>>> ambient
     config: () => ({ port: window.__LOCAL.port, key: window.__LOCAL.key, error: '', running: true, log: '', model: quick || tier === 'small' ? 'Qwen_Qwen3.5-4B-IQ4_XS' : 'Qwen_Qwen3.5-9B-Q6_K', quick, tier, context: tier === 'small' ? 8192 : 32768, version: '0.1.0', os: 'Version 26.2', memoryGB, canReport: true }),
     pickFolder: () => ({ path: '/demo/pager', name: 'pager' }),
     closeFolder: () => true,
