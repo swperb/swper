@@ -5,5 +5,5 @@
 # The generated files (including local-key.js) are throwaway; never ship them.
 set -e; cd "${0:A:h}"
 echo "window.__LOCAL = { port: ${1:?port}, key: '${2:?key}' };" > local-key.js
-cp ../../web/{agent.js,app.js,overnight.js,style.css} .
+cp ../../web/{agent.js,app.js,overnight.js,bar.js,style.css} .
 sed 's#<script src="agent.js"></script>#<script src="local-key.js"></script><script src="mock-bridge.js"></script><script src="agent.js"></script>#' ../../web/index.html > index.html

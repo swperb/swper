@@ -84,6 +84,9 @@ Phase 2 so far:
   Automatically, Hide, Quit), Edit, Chat (New Chat, Open Project Folder, Export, Copy Chat ID,
   side panel, Connections), Window, Help. Windows and Linux have no menu bar, as Claude Desktop
   there; the page answers Ctrl+N, Ctrl+O, Ctrl+Shift+E and Ctrl+. instead.
+- Option+Space and the menu-bar item / tray (`src/ambient.rs`, `web/bar.js`): a quick bar
+  window on the same page, and one calm status line. New in the Tauri app; the Swift app has
+  neither. Built and unit-tested on a Mac; the Windows and Linux tray are written but not yet run.
 
 Phase 3:
 - Documents (`src/docs.rs`), for attachments and found files: text, PDF, Word, OpenDocument,

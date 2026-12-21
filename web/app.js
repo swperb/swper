@@ -11,6 +11,9 @@
     : tauri ? tauri.invoke('swper', { op, args }).catch(e => { throw new Error(typeof e === 'string' ? e : (e && e.message) || String(e)); })
     : Promise.reject(new Error('Open swper as an app to use this.'));
 
+  // The quick bar (Option+Space, web/bar.js) is this page in a second window: the host marks it,
+  // the UI preview uses ?bar=1.
+  const BAR = !!window.__SWPER_BAR || new URLSearchParams(location.search).has('bar');
   const state = { outputs: new Set(), night: null, busy: false, abort: null, attachment: null, project: null, autoRun: false, cfg: null,
     chatId: '', gmail: { configured: false, connected: false, email: '' }, mailAsked: false };
   let agent = null;
@@ -626,6 +629,11 @@
     saveChat().then(() => renderRecents());   // working / not working, right away; Recents shows the chat
     // Live editing: the app holds reloads and restarts while swper is working (see swperBeforeReload).
     if (state.cfg && state.cfg.dev) call('devBusy', { busy: b || !!state.night }).catch(() => {});
+    tellActivity();
+  }
+  // The menu-bar item's one line (desktop/src/ambient.rs): Thinking…, BIGRIG is helping, the overnight job.
+  function tellActivity() {
+    if (state.cfg && state.cfg.host === 'tauri') call('activity', { who: 'main', busy: !!state.busy, helper: state.handedOff || '', night: !!state.night }).catch(() => {});
   }
 
   function clearAttachment() { state.attachment = null; $('attachment').classList.add('hidden'); $('attachment').innerHTML = ''; }
@@ -817,7 +825,7 @@
     agent.apiKey = h.key;
     agent.contextTokens = h.context || state.cfg.context;
     $('status').textContent = statusLine();
-    showPeers();
+    showPeers(); tellActivity();
   }
   function useLocal(quiet) {
     if (!agent) return;
@@ -825,7 +833,7 @@
     state.handedOff = null;
     agent.baseUrl = state.base; agent.apiKey = state.cfg.key; agent.contextTokens = state.cfg.context;
     if (was || !quiet) $('status').textContent = statusLine();
-    showPeers();
+    showPeers(); tellActivity();
   }
   // The question, in plain words. No model, size or address: just the computer's own name.
   function handoffCard(h) {
@@ -1084,7 +1092,7 @@
   };
   // The same shortcuts where there is no menu bar (Windows, Linux): Ctrl+N, Ctrl+O, Ctrl+Shift+E, Ctrl+.
   document.addEventListener('keydown', e => {
-    if (!state.cfg || state.cfg.os === 'macos' || !e.ctrlKey || e.altKey || e.metaKey) return;
+    if (BAR || !state.cfg || state.cfg.os === 'macos' || !e.ctrlKey || e.altKey || e.metaKey) return;
     const k = e.key.toLowerCase();
     const what = !e.shiftKey && k === 'n' ? 'new' : !e.shiftKey && k === 'o' ? 'open' : e.shiftKey && k === 'e' ? 'export' : k === '.' ? 'panel' : '';
     if (what) { e.preventDefault(); window.swperMenu(what); }
@@ -1408,6 +1416,18 @@
     await saveChat();   // the chat on screen is already in history; save its last state
     await applySnapshot(s);
   }
+  // "Open in swper" from the quick bar: its chat, here. While swper works here, it waits in Recents.
+  window.swperOpenChat = async id => {
+    if (!agent || id === state.chatId) return;
+    if (state.busy || state.night || state.cardWaiting) { await renderRecents(); return flash('Your question from the quick bar is in Recents.'); }
+    let s = null;
+    try { s = JSON.parse(await call('openChat', { id }) || 'null'); } catch (_) {}
+    if (!s || !Array.isArray(s.messages)) return renderRecents();
+    s.reason = 'open';
+    await saveChat();
+    await applySnapshot(s);
+    $('input').focus();
+  };
   async function deletePastChat(c) {
     if (state.busy && c.id === state.chatId) return alert('swper is working in this chat. Stop it first.');
     if (!(await askYesNo(`Delete "${c.title}"? This removes the chat and its transcript from this computer, and can't be undone.`, 'Delete'))) return;
@@ -1624,5 +1644,6 @@
   }
   $('overnight').onclick = () => overnightCard().catch(err => alert(err.message));
 
-  boot().catch(err => bootFail('swper couldn\'t start. Opening it again often helps; if it doesn\'t, report it and we\'ll fix it.', err.message));
+  if (BAR) SwperBar.start({ call, md, esc, el, fileCard, chatTitle, state });
+  else boot().catch(err => bootFail('swper couldn\'t start. Opening it again often helps; if it doesn\'t, report it and we\'ll fix it.', err.message));
 })();

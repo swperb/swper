@@ -21,8 +21,9 @@ pub fn safe_name(v: &str) -> String {
 fn history() -> PathBuf { paths::chat_dir().join("history") }
 fn current() -> PathBuf { paths::chat_dir().join("current.json") }
 
-pub fn save_chat(data: &str, id: Option<&str>, meta: Option<&str>) -> Result<Value, String> {
-    paths::write_private(&current(), data).map_err(|e| e.to_string())?;
+/// `history_only`: the quick bar's chats go to history, never over the main window's current chat.
+pub fn save_chat(data: &str, id: Option<&str>, meta: Option<&str>, history_only: bool) -> Result<Value, String> {
+    if !history_only { paths::write_private(&current(), data).map_err(|e| e.to_string())?; }
     // Chat history: a chat with an exchange is also kept under its id, with a small summary file.
     if let (Some(id), Some(meta)) = (id.and_then(chat_id), meta) {
         paths::write_private(&history().join(format!("{id}.json")), data).map_err(|e| e.to_string())?;

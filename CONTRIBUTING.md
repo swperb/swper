@@ -11,6 +11,7 @@ How swper is put together, how to build and test it, and the detail behind the p
 | `desktop/models.json` | The pinned models, best first; `installer.rs` picks one per machine ([INSTALL-DESIGN.md](INSTALL-DESIGN.md)). |
 | `web/agent.js` | The assistant loop: chat, tool calls, read → edit → run → fix, stuck detection, a cap on thinking, context trimming. The app and the tests share this file. |
 | `web/app.js`, `index.html`, `style.css` | The interface: chat, attachments, projects, diffs with Undo, command approval. |
+| `web/bar.js` | The quick bar (Option+Space): the same page in a small second window. |
 | `web/overnight.js` | Overnight jobs: the command allow-list, the check rounds and the morning report. |
 | `tests/run_evals.cjs`, `tests/tasks/` | The evals: everyday tasks run against a real model server with the same agent loop ([EVAL.md](EVAL.md)). Personal-data tasks use made-up files, calendar and mail in `tests/fixtures/`. |
 | `tests/agent_unit.cjs` | The agent's safety rules, with a scripted fake model (no server needed). |
@@ -160,6 +161,32 @@ carry answers right away; when a stronger computer of yours is around, swper off
   Environment panel turns it off (`sharing.json` in swper's data folder).
 - **Windows:** the first time BIGRIG's swper listens, Windows Firewall may ask to allow it; allow
   private networks. Not yet in the Swift app (`app/main.swift`).
+
+## Anywhere on the computer: Option+Space and the menu bar
+
+**Option+Space** brings up a small bar on whatever screen the pointer is on: one field, Return asks,
+the answer streams into the bar, **Open in swper** (or Cmd+Return) continues the chat in the main
+window, Esc puts it away and gives the keyboard back to the app you were in. Code:
+`desktop/src/ambient.rs` (host), `web/bar.js` (page).
+
+- **Design.** The bar is a second Tauri window on the *same page* (`index.html`, marked by an
+  initialization script; `?bar=1` in the UI preview), so it shares `agent.js`, the model, the
+  bridge and the page's CSP (network only to 127.0.0.1). `app.js` hands its helpers (`md`,
+  `fileCard`, …) to `SwperBar.start` instead of booting the main chat. It answers here, on this
+  computer, with the read-only personal tools only (files, calendar, mail): no project, nothing to
+  approve. Its chats are saved to history only (`saveChat` with `historyOnly`), never over the main
+  window's chat; "Open in swper" opens one there (`swperOpenChat`), or leaves it in Recents while
+  the main window is working.
+- **Menu-bar item** (the tray on Windows and Linux): one calm line, *Ready*, *Thinking…*,
+  *BIGRIG is helping* or *Overnight job running*, from the `activity` op both pages send; then
+  Open swper, Ask…, Quit. The Mac icon is a template image drawn in code.
+- **Closing the window** hides it while there's a way back (the menu-bar item, the Dock), so the
+  model stays warm; Quit is in the menu. Without a tray (some Linux desktops) closing quits, as before.
+- **Degrades quietly.** If another app already has Option+Space, or the system has no global
+  shortcuts (Wayland) or no tray, swper notes it in `swper.log` (`~/Library/Logs/swper/` on a Mac)
+  and carries on; Ask… in the menu-bar item still opens the bar. No permission prompt is needed.
+- **Check it by eye:** `tests/ui_preview/make.sh PORT KEY`, serve the folder, then
+  `node tests/ui_preview/shoot.cjs http://127.0.0.1:8790 OUT --only bar-found`.
 
 ## How swper scales
 
