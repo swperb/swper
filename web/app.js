@@ -601,7 +601,8 @@
     startAssistant();
     setBusy(true);
     // A question about their mail, with Gmail not connected yet: offer it first, once per chat.
-    if (!state.project && state.gmail.configured && !state.gmail.connected && !state.mailAsked && !gmailDeclined() && SwperAgent.wantsMail(text)) {
+    // With a project open, only a plain question about their own mailbox ("my email") counts.
+    if ((!state.project || SwperAgent.personalInProject(text)) && state.gmail.configured && !state.gmail.connected && !state.mailAsked && !gmailDeclined() && SwperAgent.wantsMail(text)) {
       state.mailAsked = true;
       await gmailCard($('log'), { before: true, beforeNode: cur.root });
     }

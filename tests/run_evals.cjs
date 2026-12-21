@@ -328,7 +328,8 @@ async function runTask(name, opts = {}) {
   }
   const before = work ? snapshot(work) : null;
   // Like the app: chat always has the personal tools (an empty home unless the task brings one).
-  const personal = task.kind === 'coder' ? null : nodePersonal(task.fixture ? path.join(dir, task.fixture) : null, task.today);
+  // A project task has them only when it brings a home (they load only for questions about the person's own mail).
+  const personal = task.kind === 'coder' && !task.fixture ? null : nodePersonal(task.fixture ? path.join(dir, task.fixture) : null, task.today);
   const agent = new Agent({
     baseUrl: opts.url || URL_, apiKey: opts.key != null ? opts.key : KEY, tools, personal, today: task.today, firstRun: !!task.first_run, contextTokens: +opt('--ctx', 32768), think: THINK_MODE === 'all' || (THINK_MODE === 'app' && task.kind === 'coder'),
     onEvent: e => {
