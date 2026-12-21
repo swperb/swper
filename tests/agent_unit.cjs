@@ -478,5 +478,31 @@ const results = e => e.filter(x => x.type === 'tool').map(x => x.result);
     assert.ok(line && line.ok && /TRAILHEAD OUTFITTERS CREDIT,-129\.95/.test(line.result), 'the statement line is read');
   }
 
+  // A project is open, and the person asks about their own email: the mail tools come on for it, and
+  // the app offers Connect Gmail (it once answered from the project's own email feature instead).
+  {
+    const { personalInProject, wantsMail } = require('../web/agent.js');
+    for (const t of ["Are there any due dates I'm missing from my email?", 'No, connect my email', 'Did I get an email from the school?',
+      "What's on my calendar tomorrow?", 'Check my inbox for the invoice'])
+      assert.ok(personalInProject(t) && (/calendar/.test(t) || wantsMail(t)), 'own mail in a project: ' + t);
+    for (const t of ['Fix my email validation', 'Why does our mail service time out?', 'Add a test for the orders table in my app',
+      'Where is my bug?', 'Read the files in this folder', 'The email field on my form is broken', 'Explain the events module'])
+      assert.ok(!personalInProject(t), 'project work, not their mail: ' + t);
+    const events = [];
+    fakeModel([[['search_mail', { query: 'due' }]], [['read_mail', { id: '1006' }]], 'Yes: City Library says 2 items are due on March 12.']);
+    const p = new Agent({ baseUrl: 'http://x', tools, personal: nodePersonal(fixture, '2027-03-08'), today: '2027-03-08', onEvent: e => events.push(e) });
+    p.reset('coder', 'Echo');
+    assert.ok(!p.toolList().some(t => t.function.name === 'search_mail'), 'no mail tools before a mail question');
+    await p.send("Are there any due dates I'm missing from my email?");
+    assert.ok(p.toolList().some(t => t.function.name === 'search_mail') && p.toolList().some(t => t.function.name === 'read_file'), 'mail tools join the project tools');
+    assert.match(p.messages[0].content, /not about this project/, 'the prompt says the question is about their mailbox');
+    assert.ok(events.some(e => e.type === 'tool' && e.name === 'read_mail' && e.ok && /March 12/.test(e.result)), 'the email is read');
+    fakeModel(['ok']);
+    const q = new Agent({ baseUrl: 'http://x', tools, personal: nodePersonal(fixture, '2027-03-08') });
+    q.reset('coder', 'Echo');
+    await q.send('Fix my email validation');
+    assert.ok(!q.toolList().some(t => t.function.name === 'search_mail'), 'code questions keep only the project tools');
+  }
+
   console.log('agent_unit: all checks passed');
 })().catch(e => { console.error(e); process.exit(1); });

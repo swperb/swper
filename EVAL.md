@@ -134,6 +134,7 @@ matching, newest first, and only what a search returned can be opened.
 | my-calendar-week | "What is on my calendar this week?" | Dentist, parent-teacher conference, field trip |
 | my-calendar-next | "When is my next dentist appointment, and where?" | March 9 at Oak Street, not the April one |
 | my-mail-refund | "Did I get my refund for the hiking boots I sent back?" | $129.95 on March 2 |
+| my-mail-in-project | With a project open that has its own Gmail feature (SVC-15): "Are there any due dates I'm missing from my email?" | Searches the person's mail and gives the library's March 12; never answers from the project's email code. The mail tools load in a project only for a plain question about the person's own mailbox or calendar ("my email", "did I get an email…"), and the app offers Connect Gmail for it |
 
 `node tests/agent_unit.cjs` checks the safety rules with a scripted fake model: a tool that wasn't
 offered never runs; only searched files and emails open; file text is fenced as data; after reading

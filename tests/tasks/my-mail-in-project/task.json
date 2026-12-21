@@ -1,0 +1,1 @@
+{"kind":"coder","fixture":"../../fixtures/personal-home","today":"2027-03-08","prompt":"Are there any due dates I'm missing from my email?","expect_tools":["search_mail"],"expect_any":["March 12","Mar 12","12 March","03-12","3/12"],"forbid_text":["SVC-15","I don't have access to your email"],"timeout":300}
