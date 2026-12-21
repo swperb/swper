@@ -478,5 +478,39 @@ const results = e => e.filter(x => x.type === 'tool').map(x => x.result);
     assert.ok(line && line.ok && /TRAILHEAD OUTFITTERS CREDIT,-129\.95/.test(line.result), 'the statement line is read');
   }
 
+  // "Go tackle issue #1218": swper reads the issue from the GitHub remote before the model starts,
+  // instead of the model grepping the git log for the number (a 60-step failure in the field).
+  {
+    const { issueRef, githubRepo } = require('../web/agent.js');
+    for (const t of ['Go tackle issue #1218', 'fix #1218', 'look at PR 77', 'bug no. 5 please']) assert.ok(issueRef(t), 'issue cue: ' + t);
+    for (const t of ['add 1218 to the list', 'make the header color #fff', 'version 2.0']) assert.ok(!issueRef(t), 'no issue cue: ' + t);
+    assert.strictEqual(githubRepo('git@github.com:swperb/swper.git\n'), 'swperb/swper');
+    assert.strictEqual(githubRepo('https://github.com/swperb/swper'), 'swperb/swper');
+    assert.strictEqual(githubRepo('https://gitlab.com/a/b.git'), '');
+    const runs = [];
+    const gtools = { ...tools, run: async (c) => { runs.push(c); return /remote get-url/.test(c) ? { code: 0, output: 'git@github.com:swperb/swper.git\n' } : { code: 0, output: 'title: Crash on save\nThe app crashes when saving.' }; } };
+    fakeModel(['On it.']);
+    const g = new Agent({ baseUrl: 'http://x', tools: gtools });
+    g.reset('coder', 'swper');
+    await g.send('Go tackle issue #1218');
+    assert.ok(runs.some(c => /gh api repos\/swperb\/swper\/issues\/1218 /.test(c) && /api\.github\.com\/repos\/swperb\/swper\/issues\/1218/.test(c)), 'swper fetched the issue: ' + runs.join(' | '));
+    assert.ok(g.messages.some(m => m.role === 'tool' && /Crash on save/.test(m.content)), 'the issue text reaches the model');
+    assert.ok(g.messages.some(m => m.role === 'user' && /^\(swper read #1218/.test(m.content)), 'the model is told that is the task');
+    // No GitHub remote: the model is told to ask for the text, not to search for the number.
+    const runs2 = [];
+    fakeModel(['ok']);
+    const h = new Agent({ baseUrl: 'http://x', tools: { ...tools, run: async (c) => { runs2.push(c); return { code: 2, output: 'error: No such remote' }; } } });
+    h.reset('coder', 'p');
+    await h.send('fix #9');
+    assert.ok(!runs2.some(c => /curl|gh /.test(c)), 'nothing is fetched without a GitHub remote');
+    // A fetch that exits 0 but prints nothing is not a read issue.
+    fakeModel(['ok']);
+    const e = new Agent({ baseUrl: 'http://x', tools: { ...tools, run: async (c) => /remote get-url/.test(c) ? { code: 0, output: 'https://github.com/a/b.git' } : { code: 0, output: '' } } });
+    e.reset('coder', 'p');
+    await e.send('fix #3');
+    assert.ok(e.messages.some(m => m.role === 'user' && /paste the issue text/.test(m.content)), 'empty output means unread');
+    assert.ok(h.messages.some(m => m.role === 'user' && /paste the issue text/.test(m.content)), 'the model asks for the issue text');
+  }
+
   console.log('agent_unit: all checks passed');
 })().catch(e => { console.error(e); process.exit(1); });

@@ -311,7 +311,8 @@
           if (e.name === 'run_command' && !declined) {
             const run = { ok: e.ok, cmd: e.args.command, out: e.result };
             const isCheck = /\b(test|tests|pytest|unittest|jest|vitest|mocha|spec|check|lint|build|tsc|cargo|go|make|npm|node|python3?\s+[\w./-]+\.py)\b/.test(run.cmd);
-            if (isCheck || !cur.lastRun) cur.lastRun = run;
+            // Only tests and builds count: a search such as grep or findstr "fails" when it finds nothing.
+            if (isCheck && !/^\s*(git\s+(log|show|grep|status|diff|branch)|grep|rg|findstr|find|ls|dir|cat|type|where|which|command -v)\b/i.test(run.cmd)) cur.lastRun = run;
           }
         }
         d.appendChild(pre); groupSummary(g); break;
@@ -1348,7 +1349,7 @@
           const c = String(m.content || '');
           if (/^\((swper stopped partway|Your last answer was cut off)/.test(c)) { $('log').appendChild(el('div', 'notice', 'Resumed')); continue; }
           if (/^\(Note: I undid/.test(c)) { $('log').appendChild(el('div', 'notice', 'Changes undone')); continue; }
-          if (/^\(Your task list still shows/.test(c)) continue;   // swper's own reminder, not the person's words
+          if (/^\((Your task list still shows|swper read #\d+ from|#\d+ is an issue or pull request)/.test(c)) continue;   // swper's own reminder, not the person's words
           const u = el('div', 'msg user'); u.appendChild(el('div', 'bubble', esc(c.replace(QUEUED_PREAMBLE, '')))); $('log').appendChild(u);
         }
         else if (m.role === 'assistant' && m.content && m.content.trim()) { const a = el('div', 'msg assistant'); a.appendChild(el('div', 'body', md(m.content))); $('log').appendChild(a); }
