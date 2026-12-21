@@ -268,10 +268,13 @@ impl Installer {
         }
     }
 
-    /// Once the full model answers, the small one isn't needed.
-    pub fn remove_quick(&self) {
-        if self.expected.as_ref().and_then(|e| self.installed(e)).is_some() { self.remove_others(&[], true); }
+    /// Once the full model answers, the small one isn't needed, except on a PC with a graphics
+    /// card (keep): when another program holds much of the card, swper answers with it instead.
+    pub fn remove_quick(&self, keep: bool) {
+        if self.expected.as_ref().and_then(|e| self.installed(e)).is_some() { self.remove_others(&[], !keep); }
     }
+    /// The small model, if it's on disk and checked.
+    pub fn quick_installed(&self) -> Option<PathBuf> { self.quick.as_ref().and_then(|q| self.installed(q)) }
 }
 
 fn marker_of(p: &Path) -> PathBuf { PathBuf::from(format!("{}.sha256", p.display())) }

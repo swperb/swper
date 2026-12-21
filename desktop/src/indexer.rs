@@ -78,7 +78,7 @@ pub struct Plan {
 }
 
 fn gb(bytes: u64) -> f64 { (bytes as f64 / 1e9 * 10.0).round() / 10.0 }
-fn short(file: &str) -> String { file.trim_end_matches(".gguf").replace("Qwen_", "").replace('-', " ") }
+pub fn short(file: &str) -> String { file.trim_end_matches(".gguf").replace("Qwen_", "").replace('-', " ") }
 
 /// The plan for running `model_file` (`model_bytes` big) with the context the hardware allows.
 /// `best` is the model installer::pick chose for this machine; when another one is installed
@@ -174,6 +174,14 @@ impl Record {
         if let Some(r) = self.0.get_mut("reasons").and_then(|r| r.as_array_mut()) { r.push(Value::String(note)); }
         self.0["measured"] = json!({"warm": true, "busy": busy, "promptPerSecond": (prompt_tps * 10.0).round() / 10.0, "writePerSecond": (gen_tps * 10.0).round() / 10.0});
     }
+    /// A speed measured before, shown while other programs hold the graphics card: it's what
+    /// this machine does once the card is free, not now.
+    pub fn set_measured_when_free(&mut self, prompt_tps: f64, gen_tps: f64) {
+        self.set_measured(prompt_tps, gen_tps, false);
+        if let Some(last) = self.0.get_mut("reasons").and_then(|r| r.as_array_mut()).and_then(|r| r.last_mut()) {
+            *last = Value::String(format!("When the graphics card is free, it reads about {} and writes about {} tokens a second here.", prompt_tps.round(), gen_tps.round()));
+        }
+    }
     pub fn note(&mut self, why: String) {
         if let Some(r) = self.0.get_mut("reasons").and_then(|r| r.as_array_mut()) { r.push(Value::String(why)); }
     }
@@ -223,6 +231,12 @@ mod tests {
         let mut r = Record::new(&with_free(6.0), q8.0, &plan(&with_free(6.0), q8.0, q8.1, None, 131_072));
         r.set_measured(30.0, 2.5, true);
         assert_eq!(r.0["measured"]["busy"], true);
+        // A speed from a free card, shown while it's busy, says so.
+        let mut r = Record::new(&with_free(6.0), q8.0, &plan(&with_free(6.0), q8.0, q8.1, None, 131_072));
+        r.set_measured_when_free(4083.6, 85.9);
+        let last = r.0["reasons"].as_array().unwrap().last().unwrap().as_str().unwrap().to_string();
+        assert!(last.starts_with("When the graphics card is free") && last.contains("86 tokens"), "{last}");
+        assert_eq!(r.0["measured"]["busy"], false);
     }
 
     #[test]
