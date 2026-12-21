@@ -14,7 +14,7 @@
   // The quick bar (Option+Space, web/bar.js) is this page in a second window: the host marks it,
   // the UI preview uses ?bar=1.
   const BAR = !!window.__SWPER_BAR || new URLSearchParams(location.search).has('bar');
-  const state = { outputs: new Set(), night: null, busy: false, abort: null, attachment: null, project: null, autoRun: false, cfg: null,
+  const state = { unsandboxed: new Set(), sandboxNext: null, outputs: new Set(), night: null, busy: false, abort: null, attachment: null, project: null, autoRun: false, cfg: null,
     chatId: '', gmail: { configured: false, connected: false, email: '' }, mailAsked: false };
   let agent = null;
 
@@ -464,8 +464,12 @@
   // (o.untrusted), it always asks, for edits too, even with "Run commands without asking".
   // The project's own build and test commands (o.check, from SwperAgent.autoRunCheck) run without
   // asking too: they are how swper checks its work, and the project already declares them.
+  // Those checks run in the host's sandbox (no internet, writes only in the project and the
+  // toolchains' caches; Mac only). Where there is no sandbox, or the sandbox stopped this command
+  // before, they ask like any other command.
   function approve(cmd, o = {}) {
-    if ((state.autoRun || o.check) && !o.untrusted) return Promise.resolve(true);
+    if (state.autoRun && !o.untrusted) return Promise.resolve(true);
+    if (o.check && !o.untrusted && state.cfg && state.cfg.os === 'macos' && !state.unsandboxed.has(cmd)) { state.sandboxNext = cmd; return Promise.resolve(true); }
     return new Promise(resolve => {
       const where = state.project ? ` in <strong>${esc(state.project.name)}</strong>` : '';
       const why = o.untrusted ? '<div class="hint">It read your files or mail in this chat, so it asks first.</div>' : '';
@@ -757,7 +761,12 @@
       search: (pattern, path, o = {}) => call('search', { pattern, path, glob: o.glob || '', ignoreCase: !!o.ignoreCase }),
       find: (pattern, path) => call('find', { pattern, path }),
       git: (command, args) => call('git', { command, args }),
-      run: (command, timeout) => call('run', { command, timeout }),
+      run: async (command, timeout) => {
+        const sandbox = state.sandboxNext === command; state.sandboxNext = null;
+        const r = await call('run', { command, timeout, sandbox });
+        if (r && r.sandboxBlocked) state.unsandboxed.add(command);   // next time: ask, then run normally
+        return r;
+      },
     };
     state.base = base;
     state.tools = tools;

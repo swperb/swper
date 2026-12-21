@@ -362,11 +362,55 @@ impl Tools {
         };
         Ok(json!({"code": r.code, "output": cap_output(r.output), "timedOut": r.timed_out}))
     }
+
+    /// A project check that runs without asking (the page's autoRunCheck), in a sandbox: no
+    /// internet, and writes only to the project, temp folders and the toolchains' own caches.
+    /// Mac only (sandbox-exec); elsewhere the page asks instead. When the sandbox is what stopped
+    /// it (a package download, a write elsewhere), sandboxBlocked tells the page to ask next time.
+    pub fn run_sandboxed(&self, command: &str, timeout: f64) -> Result<Value, String> {
+        if !cfg!(target_os = "macos") { return Err("No sandbox on this system.".into()); }
+        let root = self.root()?;
+        let home = crate::paths::home();
+        let q = |p: &Path| format!("\"{}\"", p.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\""));
+        let caches = [".nuget", ".dotnet", ".local/share/NuGet", ".cargo", ".npm", ".pnpm-store", ".yarn", ".bun", ".cache", "Library/Caches",
+                      "Library/Developer", ".gradle", ".m2", "go", ".swiftpm", ".fpm", ".julia", ".stack", ".cabal", ".gem", ".bundle"];
+        let writable: Vec<String> = std::iter::once(q(root)).chain(caches.iter().map(|c| q(&home.join(c)))).map(|p| format!("(subpath {p})")).collect();
+        let profile = format!("(version 1)\n(allow default)\n(deny network-outbound)\n(allow network-outbound (remote unix-socket))\n(allow network-outbound (remote ip \"localhost:*\"))\n(deny file-write*)\n(allow file-write* {} (subpath \"/private/tmp\") (subpath \"/private/var/folders\") (literal \"/dev/null\") (regex #\"^/dev/tty\") (regex #\"^/dev/fd/\"))\n", writable.join(" "));
+        // SwiftPM sandboxes its own manifest builds, and macOS can't nest sandboxes; this one is stricter.
+        let mut cmd = command.to_string();
+        if regex::Regex::new(r"^swift (build|test)\b").unwrap().is_match(&cmd) && !cmd.contains("--disable-sandbox") { cmd.push_str(" --disable-sandbox"); }
+        let line = format!("setopt pipefail; {cmd}");
+        let r = run_process("/usr/bin/sandbox-exec", &["-p".into(), profile, "/bin/zsh".into(), "-lc".into(), line], root, timeout, None);
+        let blocked = r.code != 0 && sandbox_blocked(&r.output);
+        let mut out = cap_output(r.output);
+        if blocked { out.push_str("\n\n[swper note: this check ran in swper's sandbox, without the internet and with writes only inside the project, and that is what stopped it (a download or a write elsewhere). Run it again: this time it asks the person first and runs normally.]"); }
+        Ok(json!({"code": r.code, "output": out, "timedOut": r.timed_out, "sandboxed": true, "sandboxBlocked": blocked}))
+    }
+}
+
+/// Signs that the sandbox (not the code) stopped a command.
+pub fn sandbox_blocked(output: &str) -> bool {
+    regex::Regex::new(r"(?i)operation not permitted|unable to load the service index|could not resolve host|nodename nor servname|network is unreachable|failed to (download|fetch)|getaddrinfo|ENOTFOUND|EAI_AGAIN|read-only file system|deny\(1\)").unwrap().is_match(output)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn checks_run_sandboxed() {
+        let (root, t) = project();
+        let r = t.run_sandboxed("echo made > out.txt && cat out.txt", 30.0).unwrap();
+        assert_eq!(r["code"], 0, "{r}");
+        assert!(root.join("out.txt").exists(), "writes inside the project work");
+        let outside = crate::paths::home().join(format!("swper-sandbox-test-{}.txt", std::process::id()));
+        let r = t.run_sandboxed(&format!("echo x > '{}'", outside.display()), 30.0).unwrap();
+        assert!(!outside.exists(), "no writes outside the project");
+        assert_eq!(r["sandboxBlocked"], true, "{r}");
+        let r = t.run_sandboxed("curl -s -m 5 https://example.com", 30.0).unwrap();
+        assert_ne!(r["code"], 0, "no internet: {r}");
+    }
 
     fn project() -> (PathBuf, Tools) {
         let dir = std::env::temp_dir().join(format!("swper-tools-test-{}-{:?}", std::process::id(), std::thread::current().id()));

@@ -509,6 +509,8 @@ async fn swper(app: AppHandle, host: State<'_, Host>, op: String, args: Option<V
                             .map(|v| v.iter().map(|x| x.as_str().map(String::from).unwrap_or_else(|| x.to_string())).collect()).unwrap_or_default();
                         t.git_tool(s(&a, "command").unwrap_or(""), &args)
                     }
+                    // A project check the page ran without asking: always in the sandbox.
+                    _ if a.get("sandbox").and_then(|v| v.as_bool()) == Some(true) => t.run_sandboxed(s(&a, "command").unwrap_or(""), a.get("timeout").and_then(|v| v.as_f64()).unwrap_or(120.0)),
                     _ => t.run(s(&a, "command").unwrap_or(""), a.get("timeout").and_then(|v| v.as_f64()).unwrap_or(120.0)),
                 }
             }).await.map_err(|e| e.to_string())?
