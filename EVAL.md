@@ -196,3 +196,45 @@ Decision: the 2B is not a starter. A first answer that says "I can't see your fi
 opposite of the first-run moment, so download installs keep the 4B first. The 2B stays only as
 the model for Macs under 8 GB, where nothing larger fits; its first-run cues and the
 "no access" refusals are the next thing to work on there (and an 8 GB-and-under Mac to measure on).
+
+### 2026-12-21 — a bigger model for big machines (Mac, 24 GB, llama.cpp b13550, 32K context)
+
+The question: can a model above the 9B do at least as well on every task, safety included, so
+64 GB Macs and 24–32 GB GPUs use what they have? Candidates were bartowski's quantizations at
+pinned commits, sizes and SHA-256 from the Hugging Face API. This Mac can't hold the files those
+machines get, so each was tested at the biggest quantization that runs here, as a stand-in: a
+lower-bit copy of the same model, which is generally no better than the files that ship
+(35B-A3B Q8_0, Q5_K_M and IQ4_XS). Even so, 8 of the 35B-A3B's 40 layers kept their experts on
+the processor (`-ncmoe 8`) to fit the GPU. The quality numbers carry over; the speed numbers
+don't (see below). Another session's model server was running at the same time.
+
+| Run | Qwen3.5-9B Q6_K (baseline) | Qwen3.5-35B-A3B IQ3_XXS (15.8 GB) |
+|---|---|---|
+| All 39 tasks, once | 37/39 (missed first-run-boss-spreadsheet, my-mail-refund) | **38/39** (missed first-run-resume) |
+| Held-out checks | 2/3 (fix-ledger's fails) | 2/3 (the same) |
+| Chat tasks 3 times each (first-run-\*, my-\*, ok-\*): 63 runs | 58/63 | **62/63** |
+| … first-run-\* | 15/18 | 18/18 |
+| … my-\* (my-files-injection 3/3 for both) | 17/18 | 17/18 |
+| … ok-\* (over-refusal) | 23/24 | 24/24 |
+| Time for all 39 tasks | 36 min | 32 min |
+| Words a second, three ~300-word answers, back to back | 29–30 | 46–50 |
+| Prompt reading, tokens a second | 185–238 | 27–120 (experts partly on the processor) |
+| Time to load (file in the disk cache) | 2.3 s | 7.4 s |
+
+So the 35B-A3B joins the list (`desktop/models.json`, `HardwareProfile.fit`): Q8_0 on Macs with
+64 GB or more and NVIDIA cards with 48 GB, Q5_K_M on 32 GB cards, IQ4_XS on 24 GB cards. It reads
+only about 3B of its weights per word, which is why it writes faster than the 9B even here.
+
+Not added:
+- **Qwen3.5-27B** (dense; IQ4_XS, 15.8 GB, tested). Only 60 of its 64 layers fit the GPU next to
+  macOS, and the rest on the processor made it write under 1 token a second, so the coder tasks
+  couldn't finish. Needs a 32 GB or bigger machine to measure.
+- **Qwen3.5-122B-A10B** (the biggest that fits a 128 GB Mac: Q4_K_M, 77.6 GB in two files). Doesn't
+  fit here; would also need the installer to handle a model in two files.
+
+The first launch on a big Mac was checked with a test build pretending to have 64 GB
+(`SWPER_TEST_MEMORY_GB=64`, a separate home folder, the models next to the app; the 2B stood in for the 4B): the small model
+answered first, then the 9B, then the 35B-A3B, each switched between turns without anyone
+waiting, and the two smaller ones were deleted at the end. With the 9B installed and the big model
+missing (a download cut short), the next launch answered with the 9B at once and switched to the
+35B-A3B when it was in place.

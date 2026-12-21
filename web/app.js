@@ -781,7 +781,8 @@
   }
 
   // ---------- fast start ----------
-  // On the first launch a small model answers while the full one copies in the background.
+  // On the first launch a small model answers while the full one copies in the background (on a
+  // big computer: the 4B, then the 9B, then the big model, one switch at a time).
   // The status line shows the copy quietly; the switch happens between turns, never mid-answer.
   const STATUS = 'Runs on this computer · works offline';
   async function watchUpgrade() {
@@ -807,6 +808,7 @@
         agent.apiKey = cfg.key;
         agent.contextTokens = cfg.context;
         $('status').textContent = STATUS;
+        if (cfg.quick) watchUpgrade();   // a big computer: the 9B now, the big model still on its way
       } catch (err) {
         $('status').textContent = STATUS;   // keep answering with the small model
         console.error(err);

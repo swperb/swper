@@ -79,7 +79,8 @@ pick a model. You just get your task done.
 
 swper is a small, readable codebase: a [Tauri](https://tauri.app) desktop app (Rust) around a
 shared web page whose agent loop (`web/agent.js`) is the same one the evals run. The model is
-[Qwen3.5-9B](https://huggingface.co/Qwen/Qwen3.5-9B) (Apache-2.0), run by
+[Qwen3.5-9B](https://huggingface.co/Qwen/Qwen3.5-9B) (Apache-2.0), or
+[Qwen3.5-35B-A3B](https://huggingface.co/Qwen/Qwen3.5-35B-A3B) on 64 GB Macs and 24 GB GPUs, run by
 [llama.cpp](https://github.com/ggml-org/llama.cpp) on 127.0.0.1 with a random key.
 
 - **Start here:** [CONTRIBUTING.md](CONTRIBUTING.md) covers the architecture, building, tests,

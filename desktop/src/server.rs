@@ -62,12 +62,15 @@ pub fn vram_free_gb() -> Option<f64> {
 /// Tokens of context for this machine. On a Mac the model and its context share memory; on a
 /// PC with a GPU both live in graphics memory. Qwen3.5-9B's context costs about 1 GB per 32K.
 /// Below 16 GB the model is the 4B or 2B (models.json), with less context to leave room for
-/// the system: the 4B measured about 4.3 GB in use with 16K (2026-12-20).
+/// the system: the 4B measured about 4.3 GB in use with 16K (2026-12-20). From 64 GB on a Mac,
+/// and 24 GB on a GPU, the model is the 35B-A3B (about 0.7 GB per 32K): a 24 GB card holds its
+/// 19.7 GB IQ4_XS with 64K, a 64 GB Mac its 37.8 GB Q8_0 with 128K.
 pub fn context_for(mac: bool, memory_gb: u64, vram_gb: u64) -> u32 {
     if mac || vram_gb < 8 {
-        if memory_gb >= 48 { 262_144 } else if memory_gb >= 24 { 131_072 } else if memory_gb >= 16 { 32_768 }
+        if memory_gb >= 96 { 262_144 } else if mac && memory_gb >= 64 { 131_072 }
+        else if memory_gb >= 48 { 262_144 } else if memory_gb >= 24 { 131_072 } else if memory_gb >= 16 { 32_768 }
         else if memory_gb >= 12 { 16_384 } else { 8_192 }
-    } else if vram_gb >= 16 { 131_072 } else if vram_gb >= 12 { 65_536 } else { 32_768 }
+    } else if vram_gb >= 32 { 131_072 } else if vram_gb >= 24 { 65_536 } else if vram_gb >= 16 { 131_072 } else if vram_gb >= 12 { 65_536 } else { 32_768 }
 }
 
 impl Hardware {
