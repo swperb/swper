@@ -60,21 +60,23 @@ fn start_up(app: AppHandle) {
     let inst = &host.installer;
     // Not a failure: this computer can't run swper yet. The page says so calmly, with no report button.
     if let Some(p) = host.server.lock().unwrap().hardware.problem.clone() { inst.set("unsupported", &p, 0.0, false); return; }
-    // First launch with a small model at hand: answer with it now, get the full one behind it.
+    // First launch with a small model at hand: answer with it now, get the full one behind it
+    // (where a big model fits: the 9B, then the big one, each switched to between turns).
     if inst.ready_model().is_none() {
-        if let Some(quick) = inst.prepare_quick() {
+        if let Some((first, next)) = inst.stand_in() {
+            let small = inst.quick.as_ref().is_some_and(|q| first.file_name().is_some_and(|n| n.to_string_lossy() == q.file));
             let port = {
                 let mut sv = host.server.lock().unwrap();
                 // Little context is enough, and less memory keeps the computer responsive meanwhile.
-                if let Err(e) = sv.start(quick, 32_768, false) { engine_failed(inst, &e); return; }
+                if let Err(e) = sv.start(first, if small { 32_768 } else { 0 }, false) { engine_failed(inst, &e); return; }
                 sv.port
             };
             *host.quick.lock().unwrap() = true;
             inst.set("ready", "", 1.0, false);
             server::wait_port_healthy(port, std::time::Duration::from_secs(120));   // the first answer comes first
-            if let Some(full) = inst.prepare(true) {
-                inst.set_full(full);
-                inst.set("ready", "", 1.0, true);
+            for e in next {
+                let Some(path) = inst.prepare_one(&e, true) else { return };
+                inst.offer(path);
                 if let Some(w) = app.get_webview_window("main") { let _ = w.eval("window.swperUpgradeReady && window.swperUpgradeReady()"); }
             }
             return;
@@ -123,7 +125,7 @@ fn index_and_start(app: &AppHandle, host: &Host, model: std::path::PathBuf) {
             let started = !qplan.fit && { let mut sv = host.server.lock().unwrap(); sv.fit = false; sv.start(q, 32_768, false).is_ok() };
             if started {
                 *host.quick.lock().unwrap() = true;
-                inst.set_full(model.clone());
+                inst.offer(model.clone());
                 inst.set("ready", "", 1.0, false);
                 let in_use = machine.vram_free_gb.map_or(0.0, |f| vram as f64 - f);
                 let mut r = indexer::Record::new(&machine, &qfile, &qplan);
@@ -288,9 +290,15 @@ fn describe_full(host: &Host, model: &std::path::Path, context: u32) -> Value {
 /// loads while the small one still answers; on 16 GB computers the small one stops first.
 fn switch_to_full(app: &AppHandle) -> Result<Value, String> {
     let host = app.state::<Host>();
-    let Some(full) = host.installer.full().filter(|_| *host.quick.lock().unwrap()) else { return Ok(config_json(&host)) };
-    // On a graphics card the two would share its memory: stop the small one first there.
-    let overlap = { let hw = &host.server.lock().unwrap().hardware; hw.memory_gb >= 24 && (cfg!(target_os = "macos") || hw.vram_gb == 0) };
+    if !*host.quick.lock().unwrap() { return Ok(config_json(&host)); }
+    let Some(full) = host.installer.take_offer() else { return Ok(config_json(&host)) };
+    // Both load at once only when there's room for both: in the GPU's memory on a PC with one.
+    let overlap = {
+        let sv = host.server.lock().unwrap();
+        let gb = |p: Option<&std::path::Path>| p.and_then(|p| std::fs::metadata(p).ok()).map_or(0.0, |m| m.len() as f64 / 1e9);
+        let room = if cfg!(target_os = "macos") || sv.hardware.vram_gb < 8 { sv.hardware.memory_gb as f64 * 0.7 } else { sv.hardware.vram_gb as f64 };
+        gb(sv.model.as_deref()) + gb(Some(&full)) + 4.0 <= room
+    };
     if !overlap { host.server.lock().unwrap().stop(); }
     let mut next = server::ModelServer::new();
     next.start(full.clone(), 0, false)?;
@@ -299,10 +307,11 @@ fn switch_to_full(app: &AppHandle) -> Result<Value, String> {
         next.stop();
         return Err(format!("The full model did not start. Details are in {log}"));
     }
+    let last = host.installer.is_final(&full);
     let mut old = std::mem::replace(&mut *host.server.lock().unwrap(), next);
-    *host.quick.lock().unwrap() = false;
+    *host.quick.lock().unwrap() = !last;   // the 9B, with the big model still on its way
     if overlap { old.stop(); }
-    host.installer.remove_quick(keeps_quick(&host));
+    if last { host.installer.remove_quick(keeps_quick(&host)); }
     let context = host.server.lock().unwrap().context;
     *MACHINE.lock().unwrap() = describe_full(&host, &full, context);
     Ok(config_json(&host))
