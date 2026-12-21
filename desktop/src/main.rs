@@ -15,6 +15,7 @@ mod jobs;
 mod menu;
 mod outlook;
 mod paths;
+mod proc;
 mod report;
 mod personal;
 mod server;
@@ -153,9 +154,9 @@ fn open_in_browser(url: &str) -> Result<(), String> {
     let ok = (url.starts_with("https://") || url.starts_with("http://")) && url.len() < 4000
         && !url.chars().any(|c| c.is_control() || c.is_whitespace() || c == '"');
     if !ok { return Err("swper only opens web addresses (http or https).".into()); }
-    let mut cmd = if cfg!(target_os = "macos") { let mut c = std::process::Command::new("/usr/bin/open"); c.arg(url); c }
-        else if cfg!(windows) { let mut c = std::process::Command::new("rundll32"); c.args(["url.dll,FileProtocolHandler", url]); c }
-        else { let mut c = std::process::Command::new("xdg-open"); c.arg(url); c };
+    let mut cmd = if cfg!(target_os = "macos") { let mut c = std::process::Command::new("/usr/bin/open"); c.arg(url); c }   // gui-launch
+        else if cfg!(windows) { let mut c = std::process::Command::new("rundll32"); c.args(["url.dll,FileProtocolHandler", url]); c }   // gui-launch
+        else { let mut c = std::process::Command::new("xdg-open"); c.arg(url); c };   // gui-launch
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     cmd.spawn().map(|_| ()).map_err(|e| format!("Could not open the browser: {e}"))
 }

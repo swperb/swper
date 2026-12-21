@@ -12,6 +12,7 @@
 // Everything stays on this computer, in machine.json in swper's data folder.
 
 use crate::paths;
+use crate::proc::no_window;
 use serde_json::{json, Value};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -32,8 +33,7 @@ pub struct Machine {
 fn run(prog: &str, args: &[&str]) -> String {
     let mut cmd = Command::new(prog);
     cmd.args(args).stdin(Stdio::null()).stderr(Stdio::null());
-    #[cfg(windows)]
-    { use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); }
+    no_window(&mut cmd);
     cmd.output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
 }
 

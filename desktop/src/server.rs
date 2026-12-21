@@ -1,6 +1,7 @@
 // The model server: llama.cpp's llama-server on 127.0.0.1, a fresh port and key each start.
 // Same rules as ModelServer in app/main.swift.
 use crate::paths;
+use crate::proc::no_window;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -15,7 +16,7 @@ pub struct Hardware {
 fn memory_bytes() -> u64 {
     #[cfg(target_os = "macos")]
     {
-        let out = Command::new("/usr/sbin/sysctl").args(["-n", "hw.memsize"]).output();
+        let out = no_window(&mut Command::new("/usr/sbin/sysctl")).args(["-n", "hw.memsize"]).output();
         return out.ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok()).unwrap_or(0);
     }
     #[cfg(target_os = "linux")]
@@ -26,8 +27,10 @@ fn memory_bytes() -> u64 {
     }
     #[cfg(windows)]
     {
-        let out = Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory"]).output();
-        return out.ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok()).unwrap_or(0);
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        return if unsafe { GlobalMemoryStatusEx(&mut m) } != 0 { m.ullTotalPhys } else { 0 };
     }
     #[allow(unreachable_code)]
     0
@@ -39,8 +42,7 @@ fn nvidia_memory() -> Option<(f64, f64)> {
     if cfg!(target_os = "macos") { return None; }
     let mut cmd = Command::new("nvidia-smi");
     cmd.args(["--query-gpu=memory.total,memory.free", "--format=csv,noheader,nounits"]).stdin(Stdio::null()).stderr(Stdio::null());
-    #[cfg(windows)]
-    { use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); }
+    no_window(&mut cmd);
     let out = cmd.output().ok()?;
     String::from_utf8_lossy(&out.stdout).lines()
         .filter_map(|l| { let mut f = l.split(',').map(|x| x.trim().parse::<f64>()); Some((f.next()?.ok()?, f.next()?.ok()?)) })
@@ -146,6 +148,7 @@ impl ModelServer {
         let _ = writeln!(&log, "\n== starting {}, context {}", model.file_name().unwrap_or_default().to_string_lossy(), self.context);
         stop_orphans();
         let mut cmd = Command::new(&exe);
+        no_window(&mut cmd);   // the model server keeps running: a console would stay open with it
         // Linux: llama.cpp's own libraries sit beside llama-server in the package.
         #[cfg(target_os = "linux")]
         if let Some(d) = exe.parent() {
@@ -222,9 +225,9 @@ pub fn wait_port_healthy(port: u16, timeout: Duration) -> bool {
 /// A polite stop first (SIGTERM on Unix), so llama-server can free GPU memory cleanly.
 fn terminate(pid: u32) {
     #[cfg(unix)]
-    { let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status(); }
+    { let _ = no_window(&mut Command::new("kill")).args(["-TERM", &pid.to_string()]).status(); }
     #[cfg(windows)]
-    { let _ = Command::new("taskkill").args(["/PID", &pid.to_string()]).status(); }
+    { let _ = no_window(&mut Command::new("taskkill")).args(["/PID", &pid.to_string()]).status(); }
 }
 
 /// A server left behind by a swper that was killed keeps ~8 GB. On Unix its parent becomes
@@ -237,7 +240,7 @@ pub fn stop_orphans() {
         let Ok(pid) = name.parse::<u32>() else { let _ = std::fs::remove_file(e.path()); continue };
         #[cfg(unix)]
         {
-            let out = Command::new("ps").args(["-o", "ppid=,comm=", "-p", &pid.to_string()]).output();
+            let out = no_window(&mut Command::new("ps")).args(["-o", "ppid=,comm=", "-p", &pid.to_string()]).output();
             let s = out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
             let mut parts = s.splitn(2, char::is_whitespace);
             let (ppid, comm) = (parts.next().unwrap_or(""), parts.next().unwrap_or("").trim());
@@ -245,10 +248,10 @@ pub fn stop_orphans() {
                 if ppid != "1" { continue; }   // another swper copy's server, still in use
                 terminate(pid);
                 let until = Instant::now() + Duration::from_secs(5);
-                while Instant::now() < until && Command::new("kill").args(["-0", &pid.to_string()]).status().map(|s| s.success()).unwrap_or(false) {
+                while Instant::now() < until && no_window(&mut Command::new("kill")).args(["-0", &pid.to_string()]).status().map(|s| s.success()).unwrap_or(false) {
                     std::thread::sleep(Duration::from_millis(100));
                 }
-                let _ = Command::new("kill").args(["-KILL", &pid.to_string()]).status();
+                let _ = no_window(&mut Command::new("kill")).args(["-KILL", &pid.to_string()]).status();
                 eprintln!("swper: stopped a model server (pid {pid}) left running by a swper that quit unexpectedly");
             }
         }
@@ -257,7 +260,7 @@ pub fn stop_orphans() {
             let owner: u32 = std::fs::read_to_string(e.path()).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
             if image_of(pid).eq_ignore_ascii_case("llama-server.exe") {
                 if owner != 0 && !image_of(owner).is_empty() { continue; }   // its swper is still running
-                let _ = Command::new("taskkill").args(["/F", "/PID", &pid.to_string()])
+                let _ = no_window(&mut Command::new("taskkill")).args(["/F", "/PID", &pid.to_string()])
                     .stdout(Stdio::null()).stderr(Stdio::null()).status();
                 eprintln!("swper: stopped a model server (pid {pid}) left running by a swper that quit unexpectedly");
             }
@@ -269,9 +272,7 @@ pub fn stop_orphans() {
 /// The program name of a running process ("" if there is none), from tasklist.
 #[cfg(windows)]
 fn image_of(pid: u32) -> String {
-    use std::os::windows::process::CommandExt;
-    let out = Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-        .creation_flags(0x0800_0000)   // CREATE_NO_WINDOW: no console flashes up
+    let out = no_window(&mut Command::new("tasklist")).args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
         .stderr(Stdio::null()).output();
     let text = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
     // "llama-server.exe","1234",...  or an INFO line when nothing matches

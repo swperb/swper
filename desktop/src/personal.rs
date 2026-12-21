@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use crate::proc::no_window;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
@@ -57,7 +58,7 @@ pub fn display(p: &Path) -> String {
 #[cfg(windows)]
 fn reveal_windows(p: &std::path::Path) -> Result<Value, String> {
     use std::os::windows::process::CommandExt;
-    std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", p.display()))
+    no_window(&mut std::process::Command::new("explorer")).raw_arg(format!("/select,\"{}\"", p.display()))
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
         .spawn().map(|_| json!(true)).map_err(|e| format!("Couldn't open it: {e}"))
 }
@@ -71,7 +72,7 @@ fn expand(p: &str) -> PathBuf {
 
 /// Runs a read-only helper: its output, or Err with what it printed on failure.
 fn run_quiet(exe: &str, args: &[&str], timeout: Duration) -> Result<String, String> {
-    let mut c = Command::new(exe).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
+    let mut c = no_window(&mut Command::new(exe)).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().map_err(|_| format!("could not start {exe}"))?;
     let (mut out, mut err) = (c.stdout.take().unwrap(), c.stderr.take().unwrap());
     let reader = std::thread::spawn(move || { use std::io::Read; let mut b = Vec::new(); let _ = out.by_ref().take(4_000_000).read_to_end(&mut b); b });
@@ -131,7 +132,7 @@ impl Personal {
     pub fn found_file(&self, path: &str, action: &str) -> Result<Value, String> {
         let p = expand(path);
         if !self.found_paths.lock().unwrap().contains(&p) || !p.exists() { return Err("That file isn't there anymore.".into()); }
-        let run = |exe: &str, args: Vec<std::ffi::OsString>| std::process::Command::new(exe).args(args)
+        let run = |exe: &str, args: Vec<std::ffi::OsString>| no_window(&mut std::process::Command::new(exe)).args(args)
             .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
             .spawn().map(|_| json!(true)).map_err(|e| format!("Couldn't open it: {e}"));
         let os = |x: &str| std::ffi::OsString::from(x);

@@ -9,6 +9,7 @@
 // while the full model copies or downloads in the background ("upgrade"); the page switches
 // between turns (switchModel), and the small one is deleted once the full one has taken over.
 use crate::paths;
+use crate::proc::no_window;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Seek, Write};
@@ -316,7 +317,7 @@ fn free_bytes(dir: &Path) -> Option<u64> {
     {
         let mut d = dir.to_path_buf();
         while !d.exists() { if !d.pop() { return None; } }
-        let out = std::process::Command::new("df").args(["-k", &d.to_string_lossy()]).output().ok()?;
+        let out = no_window(&mut std::process::Command::new("df")).args(["-k", &d.to_string_lossy()]).output().ok()?;
         let text = String::from_utf8_lossy(&out.stdout);
         return text.lines().nth(1)?.split_whitespace().nth(3)?.parse::<u64>().ok().map(|k| k * 1024);
     }
@@ -328,7 +329,7 @@ fn free_bytes(dir: &Path) -> Option<u64> {
 fn read_only_volumes() -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]
     {
-        let out = std::process::Command::new("/sbin/mount").output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+        let out = no_window(&mut std::process::Command::new("/sbin/mount")).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
         return out.lines().filter(|l| l.contains("read-only") && l.contains(" on /Volumes/"))
             .filter_map(|l| l.split(" on ").nth(1)?.split(" (").next().map(PathBuf::from)).collect();
     }

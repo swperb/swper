@@ -274,9 +274,9 @@ fn unenc(s: &str) -> String {
 }
 
 fn open_browser(url: &str) {
-    let _ = if cfg!(target_os = "macos") { std::process::Command::new("open").arg(url).spawn() }
-        else if cfg!(windows) { std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn() }
-        else { std::process::Command::new("xdg-open").arg(url).spawn() };
+    let _ = if cfg!(target_os = "macos") { std::process::Command::new("open").arg(url).spawn() }   // gui-launch
+        else if cfg!(windows) { std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn() }   // gui-launch
+        else { std::process::Command::new("xdg-open").arg(url).spawn() };   // gui-launch
 }
 
 /// Gmail search words: letters, digits and the few marks Gmail's own operators use
