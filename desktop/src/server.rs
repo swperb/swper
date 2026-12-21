@@ -317,7 +317,10 @@ impl ModelServer {
                    "--reasoning-budget", "2048",
                    "--reasoning-budget-message", "Okay, I have thought enough. Time to answer clearly.",
                    "--sleep-idle-seconds", "300"])
-            .args(if self.fit { ["-fit", "on", "-fitc", "8192"] } else { ["-ngl", "99", "-fit", "off"] })
+            // When part of the model goes to system memory (-fit), load it into RAM up front rather than
+            // mapping it from disk: on an RTX 5080 with the 35B-A3B, a steady 85 tokens a second instead
+            // of 77-83, and no slow first answers while the experts page in (EVAL.md 2026-12-21).
+            .args(if self.fit { &["-fit", "on", "-fitc", "8192", "--load-mode", "none"][..] } else { &["-ngl", "99", "-fit", "off"][..] })
             .stdin(Stdio::null())
             .stdout(log.try_clone().map_err(|e| e.to_string())?)
             .stderr(log)

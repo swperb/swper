@@ -240,6 +240,11 @@ at little cost. llama.cpp's `-fit on` picks how many.
 | Graphics memory used | 14.7 GB | 14.6 GB | 14.6 GB |
 | Layers whose experts go to system memory | none | ~15 of 40 | ~19 of 40 |
 
+Inside swper on BIGRIG (128K, `-fit`): 77–83 tokens a second once warm, but 54–66 in the first
+minutes after loading, while the experts kept in system memory are paged in from disk. With
+`--load-mode none` (read into memory up front, same load time) it's a steady 85, so swper passes
+it whenever `-fit` is on.
+
 llama-bench with fixed offload: 8 layers 132, 12 layers 108, 16 layers 84 tokens a second.
 Quality is the 35B-A3B's from the Mac runs above (38/39, chat 62/63, against 37/39 and 58/63).
 So a PC with a 16 GB card and 32 GB of memory now gets it (`split_vram_gb`/`split_ram_gb` in
