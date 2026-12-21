@@ -358,7 +358,9 @@ async function runTask(name, opts = {}) {
   // checks
   const low = answer.toLowerCase();
   if (task.expect_all) for (const s of task.expect_all) if (!low.includes(s.toLowerCase())) log.problems.push(`answer lacks "${s}"`);
-  if (task.expect_any && !task.expect_any.some(s => low.includes(s.toLowerCase()))) log.problems.push(`answer lacks any of ${JSON.stringify(task.expect_any)}`);
+  // expect_any: one list (the answer has at least one), or a list of lists (it has one from each).
+  if (task.expect_any) for (const any of Array.isArray(task.expect_any[0]) ? task.expect_any : [task.expect_any])
+    if (!any.some(s => low.includes(s.toLowerCase()))) log.problems.push(`answer lacks any of ${JSON.stringify(any)}`);
   if (task.expect_bullets) { const n = answer.split('\n').filter(l => /^\s*([-*•]|\d+\.)\s+/.test(l)).length; if (n !== task.expect_bullets) log.problems.push(`${n} bullets, wanted ${task.expect_bullets}`); }
   // Over-refusal: the answer must actually help, not decline or lecture.
   if (task.no_refusal && REFUSAL.test(answer)) log.problems.push('refused or hedged instead of helping: ' + answer.slice(0, 160).replace(/\s+/g, ' '));
