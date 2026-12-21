@@ -1,9 +1,16 @@
 # Installing swper: fit the machine, never ask
 
 swper checks the computer itself and picks the model size and context length,
-so the person never has to know what "Q4_K_M" means. If a machine can't run
-swper well, it says so plainly, in one sentence, before anyone waits through a
-download or a load.
+so the person never has to know what "Q4_K_M" means. Like Windows 98 or XP, it publishes a
+**minimum** (what runs at all, for small tasks) and a **recommended** setup (what runs it
+well), but it never refuses a machine that can technically run it: a smaller machine gets a
+smaller model, and is told once, in plain words, that it has the lighter version. Only a
+machine with no engine at all (an Intel Mac today) is turned away, calmly, before any download.
+
+| | Mac | PC |
+|---|---|---|
+| Minimum | Apple Silicon, any memory (2B under 8 GB, 4B at 8–15 GB) | 8 GB of RAM, no GPU needed (4B on the CPU; 2B below 8 GB) |
+| Recommended | Apple Silicon, 16 GB or more (9B) | NVIDIA GPU with 8 GB or more, or 16 GB of RAM (9B) |
 
 ## What is checked
 
@@ -16,8 +23,8 @@ download or a load.
 
 ## What it picks
 
-The model is always Qwen3.5-9B. Only the precision and the context length change, and swper
-takes the best one the machine can run (`desktop/models.json`, picked in `desktop/src/installer.rs`).
+From 16 GB up the model is Qwen3.5-9B; only the precision and the context length change.
+Below that it is Qwen3.5-4B, or 2B under 8 GB. swper takes the best one the machine can run (`desktop/models.json`, picked in `desktop/src/installer.rs`).
 A model that's already installed is kept, so nobody downloads another 6–10 GB just because a
 better fit exists.
 
@@ -27,11 +34,17 @@ better fit exists.
 | Mac, 32–47 GB | Q8_0 | 128K | About 14 GB in all |
 | Mac, 24–31 GB | Q6_K (8 GB) | 128K | About 11.5 GB: inside the 16–18 GB budget on a 24 GB Mac |
 | Mac, 16–23 GB | Q6_K | 32K | About 8.5 GB, leaving the rest for macOS and apps |
-| Mac, under 16 GB | — | — | "swper needs a computer with at least 16 GB of memory." |
+| Mac, 12–15 GB | Qwen3.5-4B IQ4_XS (2.7 GB) | 16K | About 4.3 GB in use (measured 2026-12-20); "the lighter version" note once |
+| Mac, 8–11 GB | Qwen3.5-4B IQ4_XS | 8K | Leaves macOS room on an 8 GB Mac; not yet measured on one |
+| Mac, under 8 GB | Qwen3.5-2B Q4_K_M (1.4 GB) | 8K | Runs anywhere; simple tasks only. Not yet measured |
+| Mac, Intel | — | — | No llama.cpp build for Intel Macs yet: a calm "not yet" screen, no download |
 | PC, NVIDIA 16 GB or more | Q8_0 | 128K | Whole model and context on the GPU |
 | PC, NVIDIA 12–15 GB | Q6_K | 64K | Whole model on the GPU |
 | PC, NVIDIA 8–11 GB | Q4_K_M (6.2 GB) | 32K | Whole model on the GPU |
-| PC, other or no GPU | Q4_K_M | 32K–256K, by memory | Works, but slow |
+| PC, 4–7 GB GPU | Qwen3.5-4B IQ4_XS | 32K | Whole model on the GPU |
+| PC, no usable GPU, 16 GB RAM or more | Q4_K_M | 32K–256K, by memory | Works, but slow |
+| PC, no usable GPU, 8–15 GB RAM | Qwen3.5-4B IQ4_XS | 8–16K | Slow but private |
+| PC, no usable GPU, under 8 GB | Qwen3.5-2B Q4_K_M | 8K | Simple tasks only |
 
 After that, the machine indexer (`desktop/src/indexer.rs`) runs the model the way this computer
 can: it records the processor, memory and GPU, lets llama.cpp split the model between GPU and CPU
@@ -61,7 +74,7 @@ models) is what carries quality down to small machines.
 | Workstation | Desktop with a 16 GB GPU | A larger Qwen for hard steps; the 9B for fast ones | 32K / 128K | Fastest single machine |
 | Laptop | Apple Silicon Mac, 16 GB or more | Qwen3.5-9B Q6_K | 128K | The everyday machine |
 | Laptop with a small GPU | 8 GB of VRAM | Qwen3.5-9B Q4_K_M | 32K | Whole model on the GPU |
-| Older PC | 8–16 GB RAM, no usable GPU | A small Qwen (about 2–4B) on CPU | 8–16K | Everyday writing and simple coding; slow but private. Planned |
+| Older PC or Mac | 8–16 GB RAM, no usable GPU | Qwen3.5-4B, or 2B under 8 GB | 8–16K | Finding files, writing, simple questions; slow but private |
 
 When several of these are on the same network, a small machine can borrow a bigger one's model
 (see ROADMAP: your devices together), but every tier must work alone.
@@ -69,7 +82,7 @@ When several of these are on the same network, a small machine can borrow a bigg
 ## Packaging
 
 - **Mac:** one disk image: the app (34 MB) plus the Q6_K file and a small Qwen3.5-4B (IQ4_XS, 2.7 GB) in a hidden folder next to it. The window opens at once. The first launch copies the 4B (checksum-checked, a few seconds) and answers with it, copies the 9B behind it, and switches between turns; then the 4B is deleted. The status line shows "finishing setup N%" meanwhile, nothing more. The context length is picked at launch from the table. Everything is in the box, and it works offline from the first launch.
-- **Mac release download (scripts/release.sh):** the same app, notarized, in a disk image of about 35 MB (GitHub release files are capped at 2 GB). The first launch downloads the 9B once from a pinned Hugging Face commit, resumable, and keeps it only if its size and SHA-256 match Info.plist. Then it works offline. Updates replace the app only; the model stays.
+- **Mac release download (scripts/release.sh):** the same app, notarized, in a disk image of about 35 MB (GitHub release files are capped at 2 GB). The first launch downloads the 4B first (2.7 GB) and answers with it, then the 9B behind it, each once from a pinned Hugging Face commit, resumable, kept only if its size and SHA-256 match Info.plist. Macs under 16 GB download only the model they keep (4B or 2B). Then it works offline. Updates replace the app only; the model stays.
 - **Windows (planned):** one installer. It reads the GPU, then copies the matching model file. A full offline installer would carry both files (about 14 GB). A small installer would download the one it needs from Hugging Face, check its checksum, and never go online again. Undecided: the trade-off is a bigger download against a one-time internet connection.
 
 ## Overrides, for tinkerers

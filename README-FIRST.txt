@@ -3,16 +3,18 @@ swper - a free AI assistant that runs on your own Mac
 INSTALL
 1. Drag swper into the Applications folder.
 2. Open swper from Applications.
-3. The first time, swper sets up its AI model (about 8 GB). If this disk
-   image carries the model, swper copies it from here (keep the disk image
-   open until swper says "Hello"). Otherwise swper downloads it once and
-   checks it; after that it works without the internet. A progress bar
-   shows how far along it is.
+3. The first time, swper gets ready. If this disk image carries what it
+   needs, swper copies it from here (keep the disk image open until swper
+   is ready). Otherwise swper downloads it once and checks it: you can
+   start asking after the first part (a few minutes), and the rest
+   finishes in the background. After that it works without the internet.
 
 NEEDS
-- A Mac with Apple Silicon (M1 or newer), macOS 13.3 or newer.
-- 16 GB of memory or more.
-- About 9 GB of free disk space.
+- Minimum: any Mac with an Apple chip (M1 or newer), macOS 13.3 or newer,
+  and about 4 GB of free disk space. On Macs with less than 16 GB of memory
+  swper uses a lighter version: it works, but answers are simpler.
+- Recommended: 16 GB of memory or more and about 12 GB of free disk space,
+  for the full swper.
 
 USING IT
 - Type a question and press Return.
