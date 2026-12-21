@@ -72,8 +72,8 @@ fn create_at<R: Runtime>(root: &Path, built_in: &dyn Assets<R>, version: &str) -
 /// A git history for the copy, so each change can be seen and undone. Skipped where git isn't set
 /// up (on a Mac without the developer tools, /usr/bin/git would pop up an installer instead).
 fn git_init(root: &Path, version: &str) {
-    if cfg!(target_os = "macos") && !std::process::Command::new("xcode-select").arg("-p").output().map(|o| o.status.success()).unwrap_or(false) { return; }
-    let git = |args: &[&str]| std::process::Command::new("git").args(args).current_dir(root)
+    if cfg!(target_os = "macos") && !crate::proc::no_window(&mut std::process::Command::new("xcode-select")).arg("-p").output().map(|o| o.status.success()).unwrap_or(false) { return; }
+    let git = |args: &[&str]| crate::proc::no_window(&mut std::process::Command::new("git")).args(args).current_dir(root)
         .env("GIT_CONFIG_NOSYSTEM", "1").output().map(|o| o.status.success()).unwrap_or(false);
     if !git(&["init", "-q"]) { return; }
     let _ = git(&["add", "-A"]);
