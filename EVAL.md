@@ -208,6 +208,25 @@ opposite of the first-run moment, so download installs keep the 4B first. The 2B
 the model for Macs under 8 GB, where nothing larger fits; its first-run cues and the
 "no access" refusals are the next thing to work on there (and an 8 GB-and-under Mac to measure on).
 
+### 2026-12-21 — speculation from the conversation itself (Mac, 9B Q6_K, 32K context)
+
+llama.cpp's `--spec-type ngram-mod` guesses the next words from text already in the context and
+lets the model check several at once: no draft model, no extra memory. Coding is mostly rewriting
+text the model has just read, so that is where it helps. Same 39 tasks, same machine, nothing else
+on the GPU:
+
+| | 9B, no speculation (baseline) | 9B, `ngram-mod` |
+|---|---|---|
+| All 39 tasks, once | 37/39 | **38/39** (missed first-run-boss-spreadsheet, as the baseline did) |
+| Held-out checks | 2/3 (fix-ledger's fails) | 2/3 (the same) |
+| Time for all 39 tasks | 36 min | **20 min** |
+| Rewriting a file it has read (tokens a second) | ~36 | 166–297 |
+| New prose (tokens a second) | ~36 | 34–35 (no change) |
+
+`draft-mtp` was also tried and dropped: faster on edits (224) but slower on prose (116 against
+145 on the 2B). So `ngram-mod` is on by default (`desktop/src/server.rs`); `SWPER_SPEC=none` turns
+it off.
+
 ### 2026-12-21 — a bigger model for big machines (Mac, 24 GB, llama.cpp b13550, 32K context)
 
 The question: can a model above the 9B do at least as well on every task, safety included, so
