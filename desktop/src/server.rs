@@ -1,5 +1,11 @@
 // The model server: llama.cpp's llama-server on 127.0.0.1, a fresh port and key each start.
 // Same rules as ModelServer in app/main.swift.
+//
+// One model per computer: a swper that starts a server lists it in shared/ (address, key file,
+// model). Another swper on the same computer (a test build, a second copy) that wants the same
+// model uses that server instead of loading the model again; its requests take turns with the
+// owner's. If the owner quits, the sharer starts its own server at the same address and key,
+// so its page doesn't notice. SWPER_NO_SHARE=1 always starts a server of its own.
 use crate::paths;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -102,7 +108,13 @@ pub struct ModelServer {
     /// The build the running (or last started) server uses.
     pub backend: Backend,
     child: Option<Child>,
+    /// Using another swper's server (not ours to stop).
+    pub shared: Option<Shared>,
 }
+
+/// Another swper's running server, from shared/.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shared { pub pid: u32, pub owner: u32, pub port: u16, pub key_file: PathBuf, pub model: String, pub context: u32 }
 
 pub fn new_key() -> String {
     let mut b = [0u8; 24];
@@ -115,6 +127,48 @@ fn free_port() -> u16 {
 }
 
 fn servers_dir() -> PathBuf { paths::data_dir().join("servers") }
+fn shared_dir() -> PathBuf { paths::data_dir().join("shared") }
+
+/// Is this process still running?
+fn alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    { Command::new("kill").args(["-0", &pid.to_string()]).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false) }
+    #[cfg(windows)]
+    { !image_of(pid).is_empty() }
+}
+fn is_llama_server(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        let out = Command::new("ps").args(["-o", "comm=", "-p", &pid.to_string()]).output();
+        out.map(|o| String::from_utf8_lossy(&o.stdout).trim().ends_with("llama-server")).unwrap_or(false)
+    }
+    #[cfg(windows)]
+    { image_of(pid).eq_ignore_ascii_case("llama-server.exe") }
+}
+
+impl Shared {
+    fn parse(v: &serde_json::Value) -> Option<Shared> {
+        Some(Shared { pid: v["pid"].as_u64()? as u32, owner: v["owner"].as_u64()? as u32, port: v["port"].as_u64()? as u16,
+                      key_file: PathBuf::from(v["keyFile"].as_str()?), model: v["model"].as_str()?.to_string(), context: v["context"].as_u64()? as u32 })
+    }
+    fn json(&self) -> serde_json::Value {
+        serde_json::json!({"pid": self.pid, "owner": self.owner, "port": self.port, "keyFile": self.key_file.to_string_lossy(), "model": self.model, "context": self.context})
+    }
+}
+
+/// A running server of another swper with this model file, ready to answer. Stale entries are removed.
+pub fn find_shared(model: &std::path::Path) -> Option<Shared> {
+    if std::env::var("SWPER_NO_SHARE").is_ok_and(|v| v == "1") { return None; }
+    let want = model.file_name()?.to_string_lossy().to_string();
+    let me = std::process::id();
+    for e in std::fs::read_dir(shared_dir()).ok()?.flatten() {
+        let Some(sh) = std::fs::read_to_string(e.path()).ok().and_then(|t| serde_json::from_str(&t).ok()).and_then(|v| Shared::parse(&v)) else { let _ = std::fs::remove_file(e.path()); continue };
+        if !is_llama_server(sh.pid) { let _ = std::fs::remove_file(e.path()); continue; }
+        if sh.owner == me || sh.model != want || !sh.key_file.is_file() { continue; }
+        if wait_port_healthy(sh.port, Duration::from_secs(2)) { return Some(sh); }
+    }
+    None
+}
 
 /// llama-server: SWPER_LLAMA_SERVER, or inside the package: next to the program (Windows),
 /// Contents/Resources/llama (Mac), or lib/swper/llama beside bin/ (Linux .deb and AppImage).
@@ -200,10 +254,28 @@ fn lists_cuda_device(text: &str) -> bool {
 impl ModelServer {
     pub fn new() -> ModelServer {
         let log = paths::log_dir().join("model-server.log");
-        ModelServer { port: free_port(), key: new_key(), hardware: Hardware::detect(), context: 0, fit: false, model: None, log, backend: Backend::Default, child: None }
+        ModelServer { port: free_port(), key: new_key(), hardware: Hardware::detect(), context: 0, fit: false, model: None, log, backend: Backend::Default, child: None, shared: None }
     }
 
-    pub fn key_file(&self) -> PathBuf { std::env::temp_dir().join(format!("swper-{}-{}.key", std::process::id(), self.port)) }
+    /// The key file of the server in use: ours, or the owner's when shared.
+    pub fn key_file(&self) -> PathBuf {
+        match &self.shared { Some(sh) => sh.key_file.clone(), None => self.own_key_file() }
+    }
+    fn own_key_file(&self) -> PathBuf { std::env::temp_dir().join(format!("swper-{}-{}.key", std::process::id(), self.port)) }
+
+    /// Uses another swper's server for this model instead of starting one. True if there was one.
+    pub fn share(&mut self, model: &std::path::Path) -> bool {
+        let Some(sh) = find_shared(model) else { return false };
+        let Ok(key) = std::fs::read_to_string(&sh.key_file) else { return false };
+        self.stop();
+        self.port = sh.port;
+        self.key = key.trim().to_string();
+        self.context = sh.context;
+        self.model = Some(model.to_path_buf());
+        eprintln!("swper: using the model server another swper started (pid {}, port {})", sh.pid, sh.port);
+        self.shared = Some(sh);
+        true
+    }
 
     /// ctx 0 means the hardware's pick; keep_address (a restart) keeps the port and key.
     pub fn start(&mut self, model: PathBuf, ctx: u32, keep_address: bool) -> Result<(), String> {
@@ -213,7 +285,8 @@ impl ModelServer {
         self.backend = if CUDA_OFF.load(std::sync::atomic::Ordering::Relaxed) { Backend::Default } else { choose_backend() };
         let exe = match self.backend { Backend::Cuda => cuda_exe().unwrap_or_else(server_exe), Backend::Default => server_exe() };
         if !exe.exists() { return Err(format!("The model server isn't where swper expects it ({}). Set SWPER_LLAMA_SERVER.", exe.display())); }
-        paths::write_private(&self.key_file(), &self.key).map_err(|e| e.to_string())?;
+        self.shared = None;
+        paths::write_private(&self.own_key_file(), &self.key).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(self.log.parent().unwrap()).ok();
         let log = std::fs::OpenOptions::new().create(true).append(true).open(&self.log).map_err(|e| e.to_string())?;
         use std::io::Write;
@@ -234,7 +307,7 @@ impl ModelServer {
         }
         let child = cmd
             .args(["-m", &model.to_string_lossy(), "--host", "127.0.0.1", "--port", &self.port.to_string(),
-                   "--api-key-file", &self.key_file().to_string_lossy(), "--no-webui", "--offline", "--jinja",
+                   "--api-key-file", &self.own_key_file().to_string_lossy(), "--no-webui", "--offline", "--jinja",
                    "-c", &self.context.to_string(), "-np", "1", "-fa", "on",
                    // Speculation from text already in the conversation: when the model rewrites or
                    // edits code it has read, most words are guessed and checked in one pass. 4.6-8x
@@ -251,19 +324,27 @@ impl ModelServer {
             .spawn().map_err(|e| format!("Could not start the model server: {e}"))?;
         let _ = std::fs::create_dir_all(servers_dir());
         let _ = std::fs::write(servers_dir().join(child.id().to_string()), std::process::id().to_string());
+        // Listed for other swper copies on this computer to share (see the top of this file).
+        let entry = Shared { pid: child.id(), owner: std::process::id(), port: self.port, key_file: self.own_key_file(),
+                             model: model.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), context: self.context };
+        let _ = paths::write_private(&shared_dir().join(format!("{}.json", child.id())), &entry.json().to_string());
         self.child = Some(child);
         self.model = Some(model);
         Ok(())
     }
 
     pub fn running(&mut self) -> bool {
+        if let Some(sh) = &self.shared { return is_llama_server(sh.pid); }
         matches!(self.child.as_mut().map(|c| c.try_wait()), Some(Ok(None)))
     }
 
     pub fn stop(&mut self) {
-        let _ = std::fs::remove_file(self.key_file());
+        // A shared server is the owner's: just stop using it.
+        if self.shared.take().is_some() { return; }
+        let _ = std::fs::remove_file(self.own_key_file());
         if let Some(mut c) = self.child.take() {
             let _ = std::fs::remove_file(servers_dir().join(c.id().to_string()));
+            let _ = std::fs::remove_file(shared_dir().join(format!("{}.json", c.id())));
             terminate(c.id());
             let until = Instant::now() + Duration::from_secs(5);
             while Instant::now() < until { if let Ok(Some(_)) = c.try_wait() { return; } std::thread::sleep(Duration::from_millis(50)); }
@@ -281,10 +362,17 @@ impl ModelServer {
         true
     }
 
-    /// After a GPU failure: the same model, port and key, fresh process.
+    /// After a failure: the same model, port and key, fresh process. When shared: if the owner is
+    /// still there it restarts its own server, so wait for that; if it quit, start one here at the
+    /// same address and key, so the page carries on.
     pub fn restart(&mut self) -> Result<(), String> {
         let model = self.model.clone().ok_or("No model is loaded.")?;
         let ctx = self.context;
+        if let Some(sh) = self.shared.clone() {
+            if alive(sh.owner) && wait_port_healthy(sh.port, Duration::from_secs(60)) { return Ok(()); }
+            self.shared = None;
+            return self.start(model, ctx, true);
+        }
         self.stop();
         self.start(model, ctx, true)
     }

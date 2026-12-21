@@ -1961,6 +1961,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             "os": ProcessInfo.processInfo.operatingSystemVersionString,
             "canReport": AppDelegate.issuesURL != nil,
             "dev": webWatcher != nil,
+            "edition": (Bundle.main.infoDictionary?["SwperEdition"] as? String) == "dev" ? "dev" : "release",
         ]
     }
 

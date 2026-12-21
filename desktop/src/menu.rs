@@ -14,6 +14,8 @@ pub fn build<R: Runtime>(app: &AppHandle<R>, auto_update: bool) -> tauri::Result
         &item("checkUpdates", "Check for Updates…", None)?,
         &CheckMenuItem::with_id(app, "autoUpdate", "Update Automatically", true, auto_update, None::<&str>)?,
         &sep()?,
+        &CheckMenuItem::with_id(app, "devMode", "Developer Mode", true, crate::custom::on(), None::<&str>)?,
+        &sep()?,
         &PredefinedMenuItem::hide(app, Some("Hide swper"))?,
         &PredefinedMenuItem::hide_others(app, None)?,
         &PredefinedMenuItem::show_all(app, None)?,
@@ -42,13 +44,19 @@ pub fn build<R: Runtime>(app: &AppHandle<R>, auto_update: bool) -> tauri::Result
     Menu::with_items(app, &[&swper, &edit, &chat, &window, &help])
 }
 
-pub fn on_event<R: Runtime>(app: &AppHandle<R>, e: MenuEvent) {
+pub fn on_event(app: &AppHandle, e: MenuEvent) {
     let id = e.id().as_ref();
     if crate::ambient::on_menu(app, id) { return; }
     match id {
         "checkUpdates" => { if let Some(u) = crate::UPDATER.get() { std::thread::spawn(move || u.check(true)); } }
         "autoUpdate" => { if let Some(u) = crate::UPDATER.get() { u.set_automatic(!u.automatic()); } }
-        "new" | "open" | "export" | "copyId" | "panel" | "connections" | "report" => {
+        // Developer Mode (custom.rs). Turning it on goes through the page, which opens swper's copy
+        // as the project. Turning it off works without the page, in case the person's copy can't start.
+        "devMode" if crate::custom::on() => {
+            let _ = crate::customize(app, false);
+            if let Some(w) = app.get_webview_window("main") { let _ = w.eval("window.swperBeforeReload && window.swperBeforeReload(); location.reload()"); }
+        }
+        "new" | "open" | "devMode" | "export" | "copyId" | "panel" | "connections" | "report" => {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.eval(format!("window.swperMenu && window.swperMenu('{id}')"));
             }

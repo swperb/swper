@@ -75,6 +75,10 @@ pick a model. You just get your task done.
   13 core tasks on a 24 GB Mac ([EVAL.md](EVAL.md)).
 - **It gets better by itself.** swper can propose improvements to its own instructions overnight,
   and keeps one only if the scores go up. A person reviews every change before it ships.
+- **Yours to change.** Turn on Developer Mode (in the swper menu; on Windows and Linux, the ⋯ menu) and
+  swper runs your own copy of itself, which it changes when you ask: new instructions, new
+  tools. It asks before each edit, and turning it off goes back to the release, which changes
+  only through reviewed, tested updates.
 - **Free for people, built for companies too.** Personal use stays free. Companies will be able
   to buy managed installs, admin controls, a shared model server on their own network, and
   support. That's the plan, not a product yet ([ROADMAP.md](ROADMAP.md)).

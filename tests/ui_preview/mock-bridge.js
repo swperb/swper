@@ -94,8 +94,9 @@
     barHide: () => { console.log('bar hidden'); return true; },
     barOpen: a => { console.log('open in swper', a.id); return true; },
     saveChat: a => { console.log('saveChat', a.id || '(current)', a.historyOnly ? 'history only' : ''); return true; },
-    config: () => ({ port: window.__LOCAL.port, key: window.__LOCAL.key, error: '', running: true, log: '', model: quick || tier === 'small' ? 'Qwen_Qwen3.5-4B-IQ4_XS' : 'Qwen_Qwen3.5-9B-Q6_K', quick, tier, context: tier === 'small' ? 8192 : 32768, version: '0.1.0', os: 'Version 26.2', memoryGB, canReport: true }),
-    config: () => ({ port: window.__LOCAL.port, key: window.__LOCAL.key, error: '', running: true, log: '', model: quick || tier === 'small' ? 'Qwen_Qwen3.5-4B-IQ4_XS' : 'Qwen_Qwen3.5-9B-Q6_K', quick, tier, context: tier === 'small' ? 8192 : 32768, version: '0.1.0', os: 'Version 26.2', memoryGB, canReport: true, machine: { model: 'Qwen_Qwen3.5-9B-Q6_K.gguf', context: 32768, gpuBusy: q.has('busy'), measured: { writePerSecond: q.has('busy') ? 3 : 55 }, reasons: ['Example reason from the mock.'] } }),
+    config: () => ({ port: window.__LOCAL.port, key: window.__LOCAL.key, error: '', running: true, log: '', model: quick || tier === 'small' ? 'Qwen_Qwen3.5-4B-IQ4_XS' : 'Qwen_Qwen3.5-9B-Q6_K', quick, tier, context: tier === 'small' ? 8192 : 32768, version: '0.1.0', os: 'Version 26.2', memoryGB, canReport: true, machine: { model: 'Qwen_Qwen3.5-9B-Q6_K.gguf', context: 32768, gpuBusy: q.has('busy'), measured: { writePerSecond: q.has('busy') ? 3 : 55 }, reasons: ['Example reason from the mock.'] },
+      // ?tauri shows the Developer mode switch; ?custom shows it on.
+      host: q.has('tauri') || q.has('custom') ? 'tauri' : undefined, custom: q.has('custom'), customDir: '/Users/you/Library/Application Support/swper/custom', customBase: '0.1.0' }),
     pickFolder: () => ({ path: '/demo/pager', name: 'pager' }),
     closeFolder: () => true,
     pickDocument: () => null,

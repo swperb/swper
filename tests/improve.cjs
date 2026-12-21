@@ -206,7 +206,7 @@ async function propose(baseDir, results, server) {
   const d = digest(results);
   fs.writeFileSync(path.join(OUT, 'digest.md'), d);
   setStatus({ phase: 'swper is proposing a change', branch });
-  const agent = new Agent({ baseUrl: server.url, apiKey: server.key, tools: nodeTools(fs.realpathSync(dir)), contextTokens: +opt('--ctx', 131072),
+  const agent = new Agent({ baseUrl: server.url, apiKey: server.key, tools: nodeTools(fs.realpathSync(dir)), contextTokens: +opt('--ctx', 131072), dev: true,   // the dev pipeline: swper changing its own harness
     onEvent: e => { if (e.type === 'tool') log(`  propose ${e.ok ? '·' : '✗'} ${e.name} ${JSON.stringify(e.args).slice(0, 100)}`); } });
   const stop = new AbortController(); const timer = setTimeout(() => stop.abort(), 45 * 60 * 1000);
   let job;
