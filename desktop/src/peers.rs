@@ -1,0 +1,464 @@
+// Your other computers: one swper, many machines. A Mac finds the person's own stronger computer
+// (BIGRIG, a desktop with a big graphics card) and offers to hand a big task to it; nobody types an
+// address, a key or a password. See "Your other computers" in CONTRIBUTING.md.
+//
+// How the machines find and trust each other, today: the person's own Tailscale. Tailscale has
+// already signed both machines in as the same person, over an encrypted network, so it is the
+// pairing: a computer answers only machines that Tailscale says belong to its own owner, and only
+// on its Tailscale address, never on the open internet or the plain Wi-Fi.
+//
+// What crosses: only the model's work. The asking computer sends the conversation and gets the
+// model's answer back. Files, commands, mail and calendar stay on the computer that owns them;
+// the helper never runs a tool.
+//
+// Three parts, all in the host (the page still talks only to 127.0.0.1):
+//   share  : a swper that has a model listens on <its Tailscale IP>:47823 and passes
+//            /v1/chat/completions to its own model server, for its owner's other machines.
+//   look   : every 30 s, a swper asks each of its owner's online machines "/swper/hello" and
+//            keeps the strongest one that is stronger than itself and not busy.
+//   relay  : 127.0.0.1:<random>, with its own key, forwards the page's model calls to that one.
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Manager};
+
+pub const PORT: u16 = 47823;
+const MAX_BODY: usize = 64 << 20;   // a long conversation, as JSON
+
+// ---------- Tailscale ----------
+
+/// The Tailscale command-line tool, where its installers put it.
+fn cli() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("SWPER_TAILSCALE") { return Some(PathBuf::from(p)); }
+    let mut c: Vec<PathBuf> = vec![];
+    if cfg!(target_os = "macos") { c.push("/Applications/Tailscale.app/Contents/MacOS/Tailscale".into()); c.push("/opt/homebrew/bin/tailscale".into()); c.push("/usr/local/bin/tailscale".into()); }
+    if cfg!(windows) { c.push(r"C:\Program Files\Tailscale\tailscale.exe".into()); }
+    if cfg!(target_os = "linux") { c.push("/usr/bin/tailscale".into()); c.push("/usr/sbin/tailscale".into()); }
+    c.into_iter().find(|p| p.exists())
+}
+
+/// A machine on the person's tailnet.
+#[derive(Clone, Debug)]
+pub struct Machine { pub name: String, pub ips: Vec<IpAddr>, pub online: bool, pub user: i64 }
+
+#[derive(Clone, Debug, Default)]
+pub struct Tailnet { pub me: Option<Machine>, pub peers: Vec<Machine> }
+
+impl Tailnet {
+    /// From `tailscale status --json`.
+    pub fn parse(v: &Value) -> Tailnet {
+        let m = |p: &Value| Machine {
+            name: p["HostName"].as_str().unwrap_or("").to_string(),
+            ips: p["TailscaleIPs"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()?.parse().ok()).collect()).unwrap_or_default(),
+            online: p["Online"].as_bool().unwrap_or(false),
+            user: p["UserID"].as_i64().unwrap_or(-1),
+        };
+        let me = v.get("Self").filter(|s| s.is_object()).map(m);
+        let peers = v["Peer"].as_object().map(|o| o.values().map(m).collect()).unwrap_or_default();
+        Tailnet { me, peers }
+    }
+    /// The person's own machines, online, other than this one. A machine someone else shared
+    /// into the tailnet has another owner and is left out.
+    pub fn own_peers(&self) -> Vec<&Machine> {
+        let Some(me) = &self.me else { return vec![] };
+        self.peers.iter().filter(|p| p.online && p.user == me.user && p.user >= 0).collect()
+    }
+    /// True if this address is one of the owner's own machines.
+    pub fn owns(&self, ip: IpAddr) -> bool {
+        let Some(me) = &self.me else { return false };
+        self.peers.iter().any(|p| p.user == me.user && p.user >= 0 && p.ips.contains(&ip))
+    }
+    pub fn my_v4(&self) -> Option<IpAddr> { self.me.as_ref()?.ips.iter().copied().find(|i| i.is_ipv4()) }
+}
+
+fn run_quiet(exe: &PathBuf, args: &[&str], timeout: Duration) -> Option<String> {
+    let mut cmd = Command::new(exe);
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(windows)]
+    { use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); }
+    let mut child = cmd.spawn().ok()?;
+    let mut out = child.stdout.take()?;
+    let reader = std::thread::spawn(move || { let mut s = String::new(); let _ = out.read_to_string(&mut s); s });
+    let until = Instant::now() + timeout;
+    loop {
+        if let Ok(Some(_)) = child.try_wait() { break; }
+        if Instant::now() > until { let _ = child.kill(); let _ = child.wait(); return None; }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    reader.join().ok()
+}
+
+static NET: Mutex<Option<(Instant, Tailnet)>> = Mutex::new(None);
+
+/// The tailnet, read at most every 20 s. Empty when Tailscale isn't installed or is off.
+pub fn tailnet() -> Tailnet {
+    if let Some((t, n)) = NET.lock().unwrap().as_ref() { if t.elapsed() < Duration::from_secs(20) { return n.clone(); } }
+    let n = cli().and_then(|c| run_quiet(&c, &["status", "--json"], Duration::from_secs(4)))
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .filter(|v| v["BackendState"].as_str() == Some("Running"))
+        .map(|v| Tailnet::parse(&v)).unwrap_or_default();
+    *NET.lock().unwrap() = Some((Instant::now(), n.clone()));
+    n
+}
+
+// ---------- how strong a machine is ----------
+
+/// Billions of weights in a model file name ("Qwen_Qwen3.5-35B-A3B-Q4..." -> 35), 0 if unknown.
+pub fn model_size(file: &str) -> f64 {
+    let re = regex::Regex::new(r"(?i)-(\d+(?:\.\d+)?)B(?:-|\.|$)").unwrap();
+    re.captures(file).and_then(|c| c[1].parse().ok()).unwrap_or(0.0)
+}
+
+/// A peer is worth handing to when it runs a bigger model, or the same size at least twice as
+/// fast, or with at least twice the context (a big repo fits). Busy (someone is playing a game on
+/// it, or it's still setting up) never counts.
+pub fn stronger(mine: &Value, theirs: &Value) -> Option<&'static str> {
+    if theirs["ready"].as_bool() != Some(true) || theirs["busy"].as_bool() == Some(true) { return None; }
+    let (a, b) = (model_size(mine["model"].as_str().unwrap_or("")), model_size(theirs["model"].as_str().unwrap_or("")));
+    if b > a + 0.5 { return Some("bigger"); }
+    if b + 0.5 < a { return None; }
+    let speed = |v: &Value| v["writePerSecond"].as_f64().unwrap_or(0.0);
+    if speed(mine) > 0.0 && speed(theirs) >= 2.0 * speed(mine) { return Some("faster"); }
+    let ctx = |v: &Value| v["context"].as_u64().unwrap_or(0);
+    if ctx(mine) > 0 && ctx(theirs) >= 2 * ctx(mine) { return Some("roomier"); }
+    None
+}
+
+// ---------- the state the page sees ----------
+
+#[derive(Clone)]
+pub struct Helper { pub name: String, pub addr: SocketAddr, pub hello: Value, pub why: &'static str }
+
+pub struct Peers {
+    pub helper: Mutex<Option<Helper>>,
+    relay: Mutex<Option<(u16, String)>>,   // 127.0.0.1 port and key
+    pub serving: Mutex<Option<SocketAddr>>,
+    /// Calls this machine is answering for another one right now (shown as "helping").
+    pub answering: std::sync::atomic::AtomicUsize,
+}
+
+pub static PEERS: Peers = Peers { helper: Mutex::new(None), relay: Mutex::new(None), serving: Mutex::new(None), answering: std::sync::atomic::AtomicUsize::new(0) };
+
+fn sharing_file() -> PathBuf { crate::paths::data_dir().join("sharing.json") }
+/// "Let my other computers use this one": on unless the person turned it off.
+pub fn sharing_on() -> bool {
+    std::fs::read(sharing_file()).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| v["on"].as_bool()).unwrap_or(true)
+}
+pub fn set_sharing(on: bool) { let _ = crate::paths::write_private(&sharing_file(), &json!({"on": on}).to_string()); }
+
+/// For the page: the helper (with the relay's address and key), what this machine shares, and
+/// whether Tailscale is there at all.
+pub fn status() -> Value {
+    let helper = PEERS.helper.lock().unwrap().clone();
+    let relay = PEERS.relay.lock().unwrap().clone();
+    let net = tailnet();
+    json!({
+        "tailscale": net.me.is_some(),
+        "helper": match (helper, relay) {
+            (Some(h), Some((port, key))) => json!({"name": h.name, "port": port, "key": key, "why": h.why,
+                "context": h.hello["context"], "model": h.hello["model"]}),
+            _ => Value::Null,
+        },
+        "sharing": sharing_on(),
+        "serving": PEERS.serving.lock().unwrap().is_some(),
+        "helping": PEERS.answering.load(std::sync::atomic::Ordering::Relaxed),
+    })
+}
+
+// ---------- small HTTP, just enough ----------
+
+struct Request { method: String, path: String, headers: Vec<(String, String)>, body: Vec<u8> }
+impl Request {
+    fn header(&self, name: &str) -> Option<&str> { self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str()) }
+}
+
+fn read_request(r: &mut BufReader<TcpStream>) -> Option<Request> {
+    let mut line = String::new();
+    r.read_line(&mut line).ok()?;
+    let mut parts = line.split_whitespace();
+    let (method, path) = (parts.next()?.to_string(), parts.next()?.to_string());
+    let mut headers = vec![];
+    let mut total = 0;
+    loop {
+        let mut h = String::new();
+        if r.read_line(&mut h).ok()? == 0 { return None; }
+        total += h.len();
+        if total > 64 << 10 { return None; }
+        let h = h.trim_end();
+        if h.is_empty() { break; }
+        if let Some((k, v)) = h.split_once(':') { headers.push((k.trim().to_string(), v.trim().to_string())); }
+    }
+    let len: usize = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.parse().ok()).unwrap_or(0);
+    if len > MAX_BODY { return None; }
+    let mut body = vec![0u8; len];
+    r.read_exact(&mut body).ok()?;
+    Some(Request { method, path, headers, body })
+}
+
+const CORS: &str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n";
+
+fn reply(s: &mut TcpStream, status: &str, ctype: &str, body: &[u8]) {
+    let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\n{CORS}Connection: close\r\n\r\n", body.len());
+    let _ = s.write_all(body);
+}
+
+/// Sends the request to addr and copies the answer back to the caller as it arrives (the model
+/// streams). With cors, the answer's own CORS headers are replaced by the relay's, for the page.
+fn forward(client: &mut TcpStream, addr: SocketAddr, req: &Request, bearer: &str, cors: bool) -> bool {
+    let Ok(mut up) = TcpStream::connect_timeout(&addr, Duration::from_secs(4)) else { return false };
+    let _ = up.set_read_timeout(Some(Duration::from_secs(600)));
+    let _ = up.set_nodelay(true);
+    let ctype = req.header("content-type").unwrap_or("application/json");
+    let head = format!("{} {} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nAuthorization: Bearer {bearer}\r\nAccept: {}\r\nConnection: close\r\n\r\n",
+        req.method, req.path, req.body.len(), req.header("accept").unwrap_or("*/*"));
+    if up.write_all(head.as_bytes()).is_err() || up.write_all(&req.body).is_err() { return false; }
+    let mut r = BufReader::new(up);
+    let mut out = String::new();
+    loop {
+        let mut h = String::new();
+        if r.read_line(&mut h).unwrap_or(0) == 0 { return false; }
+        let blank = h.trim_end().is_empty();
+        if blank { if cors { out.push_str(CORS); } out.push_str("\r\n"); break; }
+        if cors && h.to_ascii_lowercase().starts_with("access-control-") { continue; }
+        out.push_str(&h);
+    }
+    if client.write_all(out.as_bytes()).is_err() { return true; }
+    let _ = client.set_nodelay(true);
+    let mut buf = [0u8; 16 << 10];
+    loop {
+        match r.read(&mut buf) { Ok(0) | Err(_) => break, Ok(n) => { if client.write_all(&buf[..n]).is_err() { break; } let _ = client.flush(); } }
+    }
+    true
+}
+
+// ---------- share: this machine helps the owner's others ----------
+
+/// What this machine offers, for /swper/hello. Only for the owner's machines.
+fn hello(app: &AppHandle) -> Value {
+    let host = app.state::<crate::Host>();
+    let (running, model, context) = { let mut sv = host.server.lock().unwrap(); (sv.running(), sv.model.as_ref().and_then(|m| m.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), sv.context) };
+    let quick = *host.quick.lock().unwrap();
+    let machine = crate::indexer::Record::load().0;
+    json!({
+        "swper": env!("CARGO_PKG_VERSION"),
+        "name": tailnet().me.map(|m| m.name).unwrap_or_default(),
+        "model": model, "context": context,
+        "writePerSecond": machine["measured"]["writePerSecond"],
+        "ready": running && !quick,
+        "busy": gpu_busy(),
+    })
+}
+
+/// Someone is using this machine's graphics card hard for something else (a game, a render):
+/// then it doesn't offer to help, and the asking machine keeps the work. NVIDIA only; read with
+/// nvidia-smi, minus this machine's own answering.
+fn gpu_busy() -> bool {
+    if PEERS.answering.load(std::sync::atomic::Ordering::Relaxed) > 0 { return false; }
+    if cfg!(target_os = "macos") { return false; }
+    let exe = PathBuf::from(if cfg!(windows) { "nvidia-smi.exe" } else { "nvidia-smi" });
+    run_quiet(&exe, &["--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"], Duration::from_secs(3))
+        .and_then(|s| s.lines().filter_map(|l| l.trim().parse::<u32>().ok()).max())
+        .is_some_and(|u| u >= 60)
+}
+
+fn serve_one(app: &AppHandle, mut s: TcpStream, from: IpAddr) {
+    let _ = s.set_read_timeout(Some(Duration::from_secs(30)));
+    if !tailnet().owns(from) { reply(&mut s, "403 Forbidden", "text/plain", b"not one of this owner's computers"); return; }
+    let Ok(clone) = s.try_clone() else { return };
+    let mut r = BufReader::new(clone);
+    let Some(req) = read_request(&mut r) else { return };
+    match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/swper/hello") => reply(&mut s, "200 OK", "application/json", hello(app).to_string().as_bytes()),
+        ("POST", "/v1/chat/completions") | ("GET", "/health") => {
+            if !sharing_on() { reply(&mut s, "503 Service Unavailable", "text/plain", b"sharing is off"); return; }
+            let (port, key) = { let sv = app.state::<crate::Host>(); let sv = sv.server.lock().unwrap(); (sv.port, sv.key.clone()) };
+            use std::sync::atomic::Ordering;
+            PEERS.answering.fetch_add(1, Ordering::Relaxed);
+            if !forward(&mut s, SocketAddr::from(([127, 0, 0, 1], port)), &req, &key, false) {
+                reply(&mut s, "502 Bad Gateway", "text/plain", b"the model server isn't answering");
+            }
+            PEERS.answering.fetch_sub(1, Ordering::Relaxed);
+        }
+        _ => reply(&mut s, "404 Not Found", "text/plain", b"no"),
+    }
+}
+
+/// Listens on this machine's Tailscale address while sharing is on. Comes and goes with
+/// Tailscale: checked every 30 s.
+pub fn share(app: AppHandle) {
+    loop {
+        let net = tailnet();
+        if let (true, Some(ip)) = (sharing_on(), net.my_v4()) {
+            if let Ok(l) = TcpListener::bind(SocketAddr::new(ip, PORT)) {
+                *PEERS.serving.lock().unwrap() = Some(SocketAddr::new(ip, PORT));
+                let _ = l.set_nonblocking(true);
+                // Serve until the address goes away or sharing is turned off.
+                let mut checked = Instant::now();
+                loop {
+                    match l.accept() {
+                        Ok((s, from)) => { let _ = s.set_nonblocking(false); let a = app.clone(); std::thread::spawn(move || serve_one(&a, s, from.ip())); }
+                        Err(_) => std::thread::sleep(Duration::from_millis(50)),
+                    }
+                    if checked.elapsed() > Duration::from_secs(30) {
+                        checked = Instant::now();
+                        if !sharing_on() || tailnet().my_v4() != Some(ip) { break; }
+                    }
+                }
+                *PEERS.serving.lock().unwrap() = None;
+            }
+        }
+        std::thread::sleep(Duration::from_secs(30));
+    }
+}
+
+// ---------- look: find the helper ----------
+
+fn ask_hello(addr: SocketAddr) -> Option<Value> {
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(3))).http_status_as_error(false).build().into();
+    let mut r = agent.get(&format!("http://{addr}/swper/hello")).call().ok()?;
+    if r.status().as_u16() != 200 { return None; }
+    serde_json::from_str(&r.body_mut().read_to_string().ok()?).ok()
+}
+
+/// Every 30 s: which of the owner's machines is stronger than this one right now. A helper that
+/// stops answering, gets busy or turns sharing off is dropped at the next look.
+pub fn look(app: AppHandle) {
+    loop {
+        let mine = {
+            let host = app.state::<crate::Host>();
+            let mut sv = host.server.lock().unwrap();
+            json!({"model": sv.model.as_ref().and_then(|m| m.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+                   "context": sv.context, "running": sv.running(),
+                   "writePerSecond": crate::indexer::Record::load().0["measured"]["writePerSecond"]})
+        };
+        let net = tailnet();
+        let mut best: Option<Helper> = None;
+        for p in net.own_peers() {
+            let Some(ip) = p.ips.iter().copied().find(|i| i.is_ipv4()) else { continue };
+            let addr = SocketAddr::new(ip, PORT);
+            let Some(h) = ask_hello(addr) else { continue };
+            let Some(why) = stronger(&mine, &h) else { continue };
+            let better = best.as_ref().map_or(true, |b| model_size(h["model"].as_str().unwrap_or("")) > model_size(b.hello["model"].as_str().unwrap_or(""))
+                || h["writePerSecond"].as_f64().unwrap_or(0.0) > b.hello["writePerSecond"].as_f64().unwrap_or(0.0));
+            if better { best = Some(Helper { name: if p.name.is_empty() { h["name"].as_str().unwrap_or("").to_string() } else { p.name.clone() }, addr, hello: h, why }); }
+        }
+        if best.is_some() { ensure_relay(); }
+        *PEERS.helper.lock().unwrap() = best;
+        std::thread::sleep(Duration::from_secs(30));
+    }
+}
+
+// ---------- relay: the page's door to the helper ----------
+
+fn ensure_relay() {
+    let mut r = PEERS.relay.lock().unwrap();
+    if r.is_some() { return; }
+    let Ok(l) = TcpListener::bind("127.0.0.1:0") else { return };
+    let Ok(port) = l.local_addr().map(|a| a.port()) else { return };
+    let key = crate::server::new_key();
+    *r = Some((port, key.clone()));
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let key = key.clone();
+            std::thread::spawn(move || relay_one(s, &key));
+        }
+    });
+}
+
+fn relay_one(mut s: TcpStream, key: &str) {
+    let _ = s.set_read_timeout(Some(Duration::from_secs(30)));
+    let Ok(clone) = s.try_clone() else { return };
+    let mut r = BufReader::new(clone);
+    let Some(req) = read_request(&mut r) else { return };
+    if req.method == "OPTIONS" { reply(&mut s, "204 No Content", "text/plain", b""); return; }
+    if req.header("authorization") != Some(&format!("Bearer {key}")) { reply(&mut s, "401 Unauthorized", "text/plain", b"wrong key"); return; }
+    let Some(h) = PEERS.helper.lock().unwrap().clone() else { reply(&mut s, "503 Service Unavailable", "text/plain", b"no helper"); return };
+    // Only the model's two doors; the helper has nothing else for us.
+    if !matches!((req.method.as_str(), req.path.as_str()), ("POST", "/v1/chat/completions") | ("GET", "/health")) {
+        reply(&mut s, "404 Not Found", "text/plain", b"no"); return;
+    }
+    if !forward(&mut s, h.addr, &req, "", true) {
+        reply(&mut s, "502 Bad Gateway", "text/plain", format!("{} isn't answering", h.name).as_bytes());
+    }
+}
+
+pub fn start(app: &AppHandle) {
+    let a = app.clone(); std::thread::spawn(move || share(a));
+    let b = app.clone(); std::thread::spawn(move || look(b));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_the_owners_own_machines() {
+        let v = json!({"BackendState": "Running",
+            "Self": {"HostName": "my-mac", "TailscaleIPs": ["100.64.0.10"], "Online": true, "UserID": 7},
+            "Peer": {
+                "a": {"HostName": "BIGRIG", "TailscaleIPs": ["100.64.0.20", "fd7a:115c:a1e0::1"], "Online": true, "UserID": 7},
+                "b": {"HostName": "friends-pc", "TailscaleIPs": ["100.1.2.3"], "Online": true, "UserID": 9},
+                "c": {"HostName": "old-box", "TailscaleIPs": ["100.4.5.6"], "Online": false, "UserID": 7}}});
+        let n = Tailnet::parse(&v);
+        let own: Vec<_> = n.own_peers().iter().map(|p| p.name.clone()).collect();
+        assert_eq!(own, vec!["BIGRIG"]);
+        assert!(n.owns("100.64.0.20".parse().unwrap()));
+        assert!(!n.owns("100.1.2.3".parse().unwrap()), "a machine someone shared in is not the owner's");
+        assert!(!n.owns("192.168.1.20".parse().unwrap()), "the plain Wi-Fi is not the tailnet");
+        assert_eq!(n.my_v4(), Some("100.64.0.10".parse().unwrap()));
+        assert!(Tailnet::parse(&json!({})).own_peers().is_empty());
+    }
+    #[test]
+    fn the_relay_streams_the_answer_and_carries_the_key() {
+        // A fake model server: checks the key, answers in two parts like a stream.
+        let up = TcpListener::bind("127.0.0.1:0").unwrap();
+        let up_addr = up.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (s, _) = up.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let req = read_request(&mut r).unwrap();
+            let mut s = s;
+            assert_eq!(req.header("authorization"), Some("Bearer local-key"));
+            assert_eq!(req.body, b"{\"messages\":[]}");
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nAccess-Control-Allow-Origin: http://evil\r\n\r\ndata: one\n\n").unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            s.write_all(b"data: [DONE]\n\n").unwrap();
+        });
+        // The caller side.
+        let front = TcpListener::bind("127.0.0.1:0").unwrap();
+        let front_addr = front.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (s, _) = front.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let req = read_request(&mut r).unwrap();
+            let mut s = s;
+            assert!(forward(&mut s, up_addr, &req, "local-key", true));
+        });
+        let mut c = TcpStream::connect(front_addr).unwrap();
+        c.write_all(b"POST /v1/chat/completions HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 15\r\n\r\n{\"messages\":[]}").unwrap();
+        let mut out = String::new();
+        c.read_to_string(&mut out).unwrap();
+        assert!(out.starts_with("HTTP/1.1 200 OK"), "{out}");
+        assert!(out.contains("Access-Control-Allow-Origin: *") && !out.contains("evil"), "the relay's own CORS: {out}");
+        assert!(out.ends_with("data: one\n\ndata: [DONE]\n\n"), "{out}");
+    }
+    #[test]
+    fn hands_off_only_to_a_stronger_machine() {
+        let mac = json!({"model": "Qwen_Qwen3.5-9B-Q6_K.gguf", "context": 131072, "writePerSecond": 30.0});
+        let rig = |m: &str, s: f64, c: u64| json!({"model": m, "context": c, "writePerSecond": s, "ready": true, "busy": false});
+        assert_eq!(stronger(&mac, &rig("Qwen_Qwen3.5-35B-A3B-IQ4_XS.gguf", 40.0, 65536)), Some("bigger"));
+        assert_eq!(stronger(&mac, &rig("Qwen_Qwen3.5-9B-Q8_0.gguf", 110.0, 131072)), Some("faster"));
+        assert_eq!(stronger(&mac, &rig("Qwen_Qwen3.5-9B-Q8_0.gguf", 35.0, 131072)), None);
+        assert_eq!(stronger(&mac, &rig("Qwen_Qwen3.5-4B-IQ4_XS.gguf", 200.0, 262144)), None);
+        let mut busy = rig("Qwen_Qwen3.5-35B-A3B-IQ4_XS.gguf", 40.0, 65536); busy["busy"] = json!(true);
+        assert_eq!(stronger(&mac, &busy), None, "someone's playing a game on it");
+        let mut setting_up = rig("Qwen_Qwen3.5-35B-A3B-IQ4_XS.gguf", 40.0, 65536); setting_up["ready"] = json!(false);
+        assert_eq!(stronger(&mac, &setting_up), None);
+        assert_eq!(model_size("Qwen_Qwen3.5-35B-A3B-Q8_0.gguf"), 35.0);
+        assert_eq!(model_size("Qwen_Qwen3.5-9B-Q6_K.gguf"), 9.0);
+    }
+}

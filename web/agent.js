@@ -148,6 +148,20 @@
     String.raw`\b(my|our|this|the) (code|project|app)\b[^.?!\n]*\b(change|fix|edit|build|look at|read|add)\b|\b(change|fix|edit|build|look at|read|add)\b[^.?!\n]*\b(my|our) (code|project|app)\b`,
   ].join('|'), 'i');
   const wantsProject = text => PROJECT_CUE.test(String(text || ''));
+  // A task big enough to offer the person's stronger computer (peers.rs: "Would you like to hand
+  // this off to BIGRIG?"). Project work that builds, redesigns or hunts across the code, or a long
+  // request; never a quick question, a one-line fix or plain chat. Asked once per chat.
+  const BIG_CUE = new RegExp([
+    String.raw`\b(scaffold|greenfield|from scratch|architect|architecture|redesign|rewrite|refactor|migrat(e|ion)|port (it|this|the)|overhaul)\b`,
+    String.raw`\b(build|create|implement|make|write|set up|start)\b[^.?!\n]*\b(new )?(app|application|project|service|api|feature|solution|module|backend|frontend|server|cli|tool|game|website|site|library|system)\b`,
+    String.raw`\b(find out|figure out|work out|track down) (why|what|where|how)\b|\broot cause\b|\bdebug\b`,
+    String.raw`\b(across|throughout) (the|all|every|multiple|several)\b|\b(whole|entire) (code ?base|project|repo|app)\b|\bend[- ]to[- ]end\b|\bevery (file|test|module)\b`,
+  ].join('|'), 'i');
+  const wantsBigger = (text, o = {}) => {
+    const t = String(text || '');
+    if (!o.project) return t.length > 6000;   // plain chat: only a really long read
+    return t.length > 700 || BIG_CUE.test(t);
+  };
   const SOURCE_URL = 'https://github.com/swperb/swper';
   const ABOUT_PROJECTS =
     `About swper itself (you): swper is an app on the person's own computer, not a website. In this chat you have no tools for files, git or commands, so you can't clone, read or change code from here. ` +
@@ -619,8 +633,9 @@
           // A GPU hiccup (often another app grabbing memory) leaves the model server broken.
           // Restart it once and carry on from the same step; the conversation is all here.
           if (!e.modelFailed || !this.recover || (signal && signal.aborted)) throw e;
-          this.emit({ type: 'notice', text: 'The model stopped responding, so swper restarted it.' });
-          await this.recover();
+          // The app's recover says what it did (a restart here, or back from a helper computer).
+          const said = await this.recover(e);
+          this.emit({ type: 'notice', text: typeof said === 'string' ? said : 'The model stopped responding, so swper restarted it.' });
           r = await this.complete(signal);
         }
         if (!r.content.trim() && !r.toolCalls.length && this.think) {
@@ -1012,7 +1027,7 @@
     return `swper-${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}-${tail}`;
   }
 
-  const api = { Agent, vagueFind, FIRST_RUN, applyPlan, planSummary, taskTrace, DECISIONS_PATH, LESSONS_PATH, MAIL_CUE, wantsMail, PROJECT_CUE, wantsProject, ABOUT_PROJECTS, SELF_SOURCE, exportChat, chatId, attachedMessage, CODER_TOOLS, PERSONAL_TOOLS, PERSONAL_CUE, coderTools, personalTools, systemPrompt, clip, numbered, outline, formatEvents };
+  const api = { Agent, wantsBigger, BIG_CUE, vagueFind, FIRST_RUN, applyPlan, planSummary, taskTrace, DECISIONS_PATH, LESSONS_PATH, MAIL_CUE, wantsMail, PROJECT_CUE, wantsProject, ABOUT_PROJECTS, SELF_SOURCE, exportChat, chatId, attachedMessage, CODER_TOOLS, PERSONAL_TOOLS, PERSONAL_CUE, coderTools, personalTools, systemPrompt, clip, numbered, outline, formatEvents };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.SwperAgent = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

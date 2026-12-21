@@ -45,6 +45,10 @@ project, every edit shows with an Undo button, and it asks before running a comm
 ## Your privacy, in plain words
 
 - **Nothing you type or open is sent anywhere.** The AI model runs on your computer.
+- **Your other computers, only if you say yes.** If one of your own computers on your own
+  Tailscale is stronger, swper may ask *"Would you like to hand this off to BIGRIG?"* for a big task.
+  Say yes and the conversation goes to that computer of yours, encrypted, to be thought about there;
+  your files, commands, mail and calendar stay here. Nobody else's computer is ever asked.
 - **It goes online for three things only:** downloading the model once on first launch (1.4–10 GB
   depending on the Mac, checked against a fingerprint), checking for updates (you can turn that off), and Gmail, if you
   choose to connect it.

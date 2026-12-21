@@ -128,6 +128,39 @@ A typical loop: keep the overnight job's branch, merge it, `scripts/self_build.s
 `scripts/self_promote.sh try`, and when it's good, `scripts/self_promote.sh install`. The swper you
 just installed is the one that makes the next change.
 
+## Your other computers
+
+One swper, many machines (the Jobs rule in [ROADMAP.md](ROADMAP.md#the-jobs-rule)). The Mac you
+carry answers right away; when a stronger computer of yours is around, swper offers it a big task:
+*"Would you like to hand this off to BIGRIG?"* Code: `desktop/src/peers.rs` (host),
+`watchPeers`/`handoffCard` in `web/app.js`, `wantsBigger` in `web/agent.js`.
+
+- **Finding it.** Every 30 s the host reads `tailscale status --json` and asks each of the owner's
+  online machines for `http://<its Tailscale IP>:47823/swper/hello`: the model, its context, the
+  measured writing speed, whether it's ready and whether its graphics card is busy (an NVIDIA card
+  over 60% used by something else, such as a game). It keeps the strongest one that beats this
+  computer: a bigger model, or the same size twice as fast, or twice the context.
+- **Trust.** The person's own Tailscale is the pairing. A machine answers only addresses that
+  Tailscale lists as the same owner (`UserID`), and listens only on its own Tailscale address,
+  never on the plain Wi-Fi or the internet. A device someone else shared into the tailnet is refused.
+  Traffic is Tailscale's (WireGuard, end-to-end encrypted). Without Tailscale nothing listens and
+  nothing is offered.
+- **What crosses.** Only the model's two doors: `POST /v1/chat/completions` and `GET /health`.
+  The helper receives the conversation (which can include file text swper read) and sends back the
+  model's answer. Every tool still runs on the asking computer: files, commands, git, mail and
+  calendar never become reachable from the other machine.
+- **The page.** Its Content-Security-Policy still allows only 127.0.0.1. The host keeps a relay on
+  127.0.0.1 with its own random key; when the person says yes, the agent's `baseUrl` points there
+  for the rest of the chat. A new chat, "Bring back" in the Environment panel, or the helper going
+  away returns to this computer; a helper that fails mid-task is caught by the agent's `recover`,
+  which switches back and says so in one line.
+- **When it asks.** Project work that builds, scaffolds, refactors, migrates or hunts down a cause,
+  or any request over 700 characters; plain chat only for a very long read. Once per chat.
+- **Sharing.** On by default for the owner's own machines; **Help my other computers** in the
+  Environment panel turns it off (`sharing.json` in swper's data folder).
+- **Windows:** the first time BIGRIG's swper listens, Windows Firewall may ask to allow it; allow
+  private networks. Not yet in the Swift app (`app/main.swift`).
+
 ## How swper scales
 
 Personal computers won by letting many people do small jobs on modest machines and combine them through shared files and version control. Big shared machines were kept for the jobs only they could do. swper works the same way. Each copy takes one small task on its own branch, checks it, and writes down its decisions and lessons as plain files in the project (`.swper/decisions.md`, `.swper/lessons.md`). Version control combines the work. Only the big shared jobs (full builds, evaluations, training) need bigger shared hardware.

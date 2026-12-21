@@ -19,7 +19,28 @@ How the gap closes, and how it's measured:
   the same tasks. The goal is to match it, then pass it.
 
 
+### The Jobs rule
+swper is built the way Steve Jobs built computers: radical simplicity on the outside,
+sophisticated orchestration on the inside. People don't buy an engine; they buy something that
+works. So swper hides the engine:
+
+- **No knobs.** No model names, sizes, quantizations, context sliders, ports, addresses, keys or
+  passwords on screen. swper reads the machine and sets itself up (power users find the details by
+  hovering, never in the way).
+- **One intelligence, any depth.** The person never picks between a fast model and a smart one.
+  swper answers quick questions right away and thinks harder on hard work, on whichever of the
+  person's machines suits it.
+- **Your computers, as one.** When a stronger computer of the person's own is around, swper
+  notices by itself and asks once, in plain words: *"Would you like to hand this off to BIGRIG?"*
+  The person never connected to BIGRIG, typed its address or set it up. If BIGRIG goes away
+  mid-task, swper carries on where it is and says so in one line.
+- **Calm and reversible.** Progress in human words, an Undo on every change, a yes before
+  anything that can't be undone.
+
+When a feature needs a settings screen to work, it isn't finished.
+
 Principles every item must keep:
+- **Hidden engine, one intelligence.** The Jobs rule above.
 - **Free and private.** No account, no subscription, nothing leaves the machine unless the person turns it on.
 - **Quiet and simple.** It asks for attention only when it needs the person: an approval, a failure, or uncertainty.
 - **Fits the machine.** No model picker. swper picks what the hardware can run.
@@ -149,6 +170,23 @@ small model finishes the task, and swper tunes itself to whatever it lands on.
 - Shared usage numbers carry statistical noise (differential privacy). Real code is never
   "anonymized" and shared: renamed code still gives itself away.
 - Safety and honesty evals gate every model and prompt change.
+
+## Your computers, as one (started 2026-12-21)
+The Mac you carry answers right away; the desktop with the big graphics card takes the hard
+work. Nothing to set up.
+
+- **Done:** swper finds the person's own computers on their Tailscale (same owner, encrypted, no
+  pairing step: Tailscale already proved they're one person's), sees which one is stronger
+  (a bigger model, twice as fast, or twice the context) and not busy, and offers it for big
+  project work. Only the model's thinking moves; files, commands, mail and calendar stay on the
+  computer that owns them. "Help my other computers" turns sharing off. See
+  [CONTRIBUTING.md](CONTRIBUTING.md#your-other-computers).
+- **Next:** the same on plain home Wi-Fi with no Tailscale: find each other over mDNS
+  (`_swper._tcp`), pair once with one tap and a 6-digit code shown on the other screen, then a
+  stored per-device key. A busy graphics card (a game) hands work back automatically.
+- **Then:** the bigger model on 16 GB cards (the 35B-A3B with its experts partly in system memory),
+  so BIGRIG thinks harder, not just faster; the overnight job handed off too; several tries checked
+  against the project's build and tests, run on the stronger machine.
 
 ## Many sessions at home
 - One GPU box serves the model to several sessions at once; a small coordinator on the private network

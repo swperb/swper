@@ -521,6 +521,12 @@
       try { cur = null; answer = await ask(vague, []); } finally { state.cardWaiting = false; }
       full = o.question ? (/^(find|where|search|look|my|the|a)\b/i.test(answer) ? answer : 'Find my ' + answer) : `${text}: ${answer}`;
     }
+    // A big task, and one of the person's own stronger computers is around: offer it, once per chat.
+    if (state.helper && !state.handedOff && !state.handoffAsked && SwperAgent.wantsBigger(full, { project: !!state.project })) {
+      state.handoffAsked = true;
+      state.cardWaiting = true;
+      try { if (await handoffCard(state.helper)) useHelper(state.helper); } finally { state.cardWaiting = false; }
+    }
     startAssistant();
     setBusy(true);
     // A question about their mail, with Gmail not connected yet: offer it first, once per chat.
@@ -629,6 +635,7 @@
     if (state.busy || !agent) return;
     agent.reset(state.project ? 'coder' : 'chat', state.project ? state.project.name : '');
     state.interrupted = null; queued.clear();
+    useLocal(true); state.handoffAsked = false;
     state.chatId = SwperAgent.chatId(); state.mailAsked = false; state.offerGmailAfter = false; state.projectAsked = false;
     $('chatId').textContent = state.chatId;
     state.outputs = new Set(); renderOutputs(); hideWorking();
@@ -721,6 +728,7 @@
     state.base = base;
     state.tools = tools;
     state.recover = async () => {
+      if (state.handedOff) { const name = state.handedOff; useLocal(); return `${name} stopped answering, so swper is finishing this here.`; }
       await call('restartModel');
       const t0 = Date.now();
       for (;;) {
@@ -737,6 +745,7 @@
     renderRecents();
     $('input').focus();
     if (state.cfg.quick) watchUpgrade();
+    watchPeers();
   }
 
   // Time left, from how fast the bar has moved over the last half minute. Nothing until it has
@@ -780,6 +789,74 @@
   // On the first launch a small model answers while the full one copies in the background.
   // The status line shows the copy quietly; the switch happens between turns, never mid-answer.
   const STATUS = 'Runs on this computer · works offline';
+  const statusLine = () => state.handedOff ? `${state.handedOff} is helping · your files stay on this computer` : STATUS;
+
+  // ---------- your other computers (desktop/src/peers.rs) ----------
+  // One swper, many machines. The host finds the person's own stronger computer on their Tailscale
+  // (no address, key or password) and keeps a door to it on 127.0.0.1. For a big task swper asks
+  // once: "Would you like to hand this off to BIGRIG?" Only the model's thinking moves there: the
+  // files, commands, mail and calendar stay here, and every tool still runs on this computer.
+  async function watchPeers() {
+    for (;;) {
+      let p;
+      try { p = await call('peers'); } catch (_) { return; }   // a host without peers (the Swift app)
+      state.helper = p.helper || null;
+      state.sharing = p;
+      // Gone, busy or no longer stronger between turns: carry on here, saying so once.
+      if (state.handedOff && !state.helper && !state.busy) {
+        const name = state.handedOff; useLocal();
+        $('log').appendChild(el('div', 'notice', esc(`${name} isn't available right now, so swper carries on here.`)));
+      }
+      showPeers();
+      await new Promise(r => setTimeout(r, 15000));
+    }
+  }
+  function useHelper(h) {
+    state.handedOff = h.name;
+    agent.baseUrl = `http://127.0.0.1:${h.port}`;
+    agent.apiKey = h.key;
+    agent.contextTokens = h.context || state.cfg.context;
+    $('status').textContent = statusLine();
+    showPeers();
+  }
+  function useLocal(quiet) {
+    if (!agent) return;
+    const was = state.handedOff;
+    state.handedOff = null;
+    agent.baseUrl = state.base; agent.apiKey = state.cfg.key; agent.contextTokens = state.cfg.context;
+    if (was || !quiet) $('status').textContent = statusLine();
+    showPeers();
+  }
+  // The question, in plain words. No model, size or address: just the computer's own name.
+  function handoffCard(h) {
+    return new Promise(resolve => {
+      const why = h.why === 'bigger' ? 'It can think harder than this one.' : h.why === 'faster' ? 'It works much faster than this one.' : 'It can keep more of the project in mind at once.';
+      const box = el('div', 'card handoff', `<h3>Would you like to hand this off to ${esc(h.name)}?</h3><p>${esc(why)} Your files stay on this computer; ${esc(h.name)} only does the thinking.</p>`);
+      const row = el('div', 'actions');
+      const done = v => { box.querySelectorAll('button').forEach(b => b.disabled = true); row.remove();
+        box.appendChild(el('p', 'answered', v ? `Handed off to ${esc(h.name)}.` : 'Kept on this computer.')); box.classList.add('done'); resolve(v); };
+      const yes = el('button', 'btn primary', `Hand it off`); yes.onclick = () => done(true);
+      const no = el('button', 'btn', 'Keep it here'); no.onclick = () => done(false);
+      row.append(yes, no); box.appendChild(row);
+      $('log').appendChild(box); scrollDown(); yes.focus();
+    });
+  }
+  // The Environment panel: the helper when there is one, and whether this computer helps others.
+  function showPeers() {
+    const row = $('helperRow'), p = state.sharing || {};
+    if (row) {
+      const h = state.helper;
+      row.classList.toggle('hidden', !h);
+      if (h) {
+        $('helperName').textContent = h.name;
+        $('helperHint').textContent = state.handedOff ? 'helping now' : 'for big tasks';
+        const back = $('helperBack'); back.classList.toggle('hidden', !state.handedOff);
+      }
+    }
+    const share = $('shareRow');
+    if (share) { share.classList.toggle('hidden', !p.tailscale); $('shareOn').checked = p.sharing !== false;
+      $('shareHint').textContent = p.helping ? 'helping another computer now' : ''; }
+  }
   async function watchUpgrade() {
     for (;;) {
       let st;
@@ -799,10 +876,9 @@
       try {
         const cfg = await call('switchModel');
         state.cfg = cfg; showModel();
-        state.base = agent.baseUrl = `http://127.0.0.1:${cfg.port}`;
-        agent.apiKey = cfg.key;
-        agent.contextTokens = cfg.context;
-        $('status').textContent = STATUS;
+        state.base = `http://127.0.0.1:${cfg.port}`;
+        if (!state.handedOff) { agent.baseUrl = state.base; agent.apiKey = cfg.key; agent.contextTokens = cfg.context; }
+        $('status').textContent = statusLine();
       } catch (err) {
         $('status').textContent = STATUS;   // keep answering with the small model
         console.error(err);
@@ -960,7 +1036,7 @@
       if (path) flash(`Saved ${path.split('/').pop()}`);
     } catch (err) { alert('Could not export: ' + err.message); }
   }
-  function flash(text) { const s = $('status'); s.textContent = text; clearTimeout(flash.t); flash.t = setTimeout(() => { s.textContent = STATUS; }, 4000); }
+  function flash(text) { const s = $('status'); s.textContent = text; clearTimeout(flash.t); flash.t = setTimeout(() => { s.textContent = statusLine(); }, 4000); }
   async function copyChatId() { try { await call('copyText', { text: state.chatId }); flash(`Copied chat ID ${state.chatId}`); } catch (_) {} }
 
   function reportCard() {
@@ -1386,6 +1462,8 @@
     await call('closeFolder'); projectClosed(); newChat();
   };
   $('autoRun').onchange = e => { state.autoRun = e.target.checked; };
+  $('helperBack').onclick = () => { if (state.busy) return; const n = state.handedOff; useLocal(); if (n) $('log').appendChild(el('div', 'notice', esc(`Back on this computer.`))); };
+  $('shareOn').onchange = e => { call('setSharing', { on: e.target.checked }).catch(() => {}); if (state.sharing) state.sharing.sharing = e.target.checked; };
   $('attach').onclick = async () => {
     try {
       const r = await call('pickDocument');

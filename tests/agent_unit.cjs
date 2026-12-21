@@ -421,5 +421,34 @@ const results = e => e.filter(x => x.type === 'tool').map(x => x.result);
     assert.ok(t && t.files && t.files.some(f => /Household Budget 2019/.test(f.path)) && t.files.every(f => f.path && f.modified), 'found files reach the app');
   }
 
+  // Handing off to the person's stronger computer (peers.rs): offered for big project work only,
+  // and when the helper stops answering, the app's recover brings it back here and says so.
+  {
+    const { wantsBigger } = require('../web/agent.js');
+    const P = { project: true };
+    for (const t of ['Scaffold a minimal API with EF Core and xUnit tests', 'This test fails. Find out why and fix it.',
+      'Build a new CLI tool that syncs my notes', 'Refactor the auth module', 'rename foo to bar across the whole codebase'])
+      assert.ok(wantsBigger(t, P), 'big: ' + t);
+    for (const t of ['Add an export button', 'fix the typo in README', 'what does this function do?'])
+      assert.ok(!wantsBigger(t, P), 'small: ' + t);
+    assert.ok(!wantsBigger('Build a new app for me', {}), 'plain chat is never handed off for a short question');
+    // The helper fails once (502); recover switches back and the reply finishes here.
+    let calls = 0, base = [];
+    const ok = `data: ${JSON.stringify({ choices: [{ delta: { content: 'Done here.' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`;
+    globalThis.fetch = async (url) => {
+      base.push(url); calls++;
+      if (calls === 1) return { ok: false, status: 502, text: async () => 'BIGRIG isn\'t answering' };
+      const bytes = new TextEncoder().encode(ok); let sent = false;
+      return { ok: true, body: { getReader: () => ({ read: async () => sent ? { done: true } : (sent = true, { done: false, value: bytes }) }) } };
+    };
+    const events = [];
+    const d = new Agent({ baseUrl: 'http://127.0.0.1:1111', onEvent: e => events.push(e),
+      recover: async () => { d.baseUrl = 'http://127.0.0.1:2222'; return 'BIGRIG stopped answering, so swper is finishing this here.'; } });
+    const out = await d.send('hello');
+    assert.strictEqual(out, 'Done here.');
+    assert.ok(/1111/.test(base[0]) && /2222/.test(base[1]), 'the second try goes to this computer');
+    assert.ok(events.some(e => e.type === 'notice' && /BIGRIG stopped answering/.test(e.text)), 'the person is told, once, in plain words');
+  }
+
   console.log('agent_unit: all checks passed');
 })().catch(e => { console.error(e); process.exit(1); });

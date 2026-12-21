@@ -15,6 +15,7 @@ mod jobs;
 mod menu;
 mod outlook;
 mod paths;
+mod peers;
 mod report;
 mod personal;
 mod server;
@@ -248,6 +249,9 @@ async fn swper(app: AppHandle, host: State<'_, Host>, op: String, args: Option<V
         // ---- start-up and the model ----
         "status" => Ok(host.installer.snapshot()),
         "config" => Ok(config_json(&host)),
+        // ---- your other computers (peers.rs) ----
+        "peers" => Ok(tauri::async_runtime::spawn_blocking(peers::status).await.map_err(|e| e.to_string())?),
+        "setSharing" => { peers::set_sharing(a.get("on").and_then(|v| v.as_bool()).unwrap_or(true)); Ok(json!(true)) }
         "restartModel" => {
             let app2 = app.clone();
             tauri::async_runtime::spawn_blocking(move || app2.state::<Host>().server.lock().unwrap().restart())
@@ -560,6 +564,7 @@ fn main() {
             std::thread::spawn(move || start_up(h));
             let h2 = app.handle().clone();
             std::thread::spawn(move || nightly_improve(h2));
+            peers::start(app.handle());
             let u = UPDATER.get_or_init(|| updater::Updater::new(&app.package_info().version.to_string(), &app.config().identifier));
             u.start(app.handle().clone());
             if cfg!(target_os = "macos") { app.set_menu(menu::build(app.handle(), u.automatic())?)?; }

@@ -72,6 +72,11 @@
     saveReport: a => { console.log('report', a.name, a.content); return '~/Library/Application Support/swper/reports/' + a.name; },
     openIssue: a => { console.log('issue', a.title, a.body); return true; },
     readMail: () => { throw new Error('not found'); },
+    // &helper=1: one of the person's own stronger computers is on their Tailscale (peers.rs).
+    // It answers through the same local model here, standing in for BIGRIG.
+    peers: () => ({ tailscale: true, sharing: true, serving: true, helping: 0,
+      helper: q.has('helper') ? { name: 'BIGRIG', port: window.__LOCAL.port, key: window.__LOCAL.key, why: 'faster', context: 131072 } : null }),
+    setSharing: a => { console.log('sharing', a.on); return true; },
     config: () => ({ port: window.__LOCAL.port, key: window.__LOCAL.key, error: '', running: true, log: '', model: quick || tier === 'small' ? 'Qwen_Qwen3.5-4B-IQ4_XS' : 'Qwen_Qwen3.5-9B-Q6_K', quick, tier, context: tier === 'small' ? 8192 : 32768, version: '0.1.0', os: 'Version 26.2', memoryGB, canReport: true }),
     pickFolder: () => ({ path: '/demo/pager', name: 'pager' }),
     closeFolder: () => true,
