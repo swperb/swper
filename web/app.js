@@ -1424,8 +1424,13 @@
   // run the other copy, and the chat comes back (saveChat).
   function showDevMode() {
     const c = state.cfg || {};
+    // Like a Mac's Develop menu: the switch is in the swper menu (on Windows and Linux, which have
+    // no menu bar, at the bottom of the ⋯ menu), and the panel shows it only once it's on.
     // The Tauri app has it; not while the page comes from SWPER_WEB (that's already development).
-    $('devBox').classList.toggle('hidden', c.host !== 'tauri' || !!c.dev);
+    const has = c.host === 'tauri' && !c.dev;
+    $('devBox').classList.toggle('hidden', !has || !c.custom);
+    $('devModeItem').classList.toggle('hidden', !has || c.os === 'macos');
+    $('devModeItem').textContent = c.custom ? 'Turn off Developer Mode' : 'Developer Mode…';
     $('devMode').checked = !!c.custom;
     const old = c.custom && c.customBase && c.version && c.customBase !== c.version;
     const note = !c.custom ? '' : state.devUndone ? state.devUndone : old ? `Your copy is from swper ${c.customBase}; swper ${c.version} is installed. Turn this off to use it.`
@@ -1445,6 +1450,12 @@
     location.reload();
   }
   $('devMode').onchange = () => setDevMode($('devMode').checked);
+  $('devModeItem').onclick = async () => {
+    $('chatMenu').classList.add('hidden');
+    const on = !(state.cfg && state.cfg.custom);
+    if (on && !(await askYesNo('Developer Mode gives you your own copy of swper, which it changes when you ask: its instructions, its tools, its window. You can turn it off any time to go back to the standard swper.', 'Turn On'))) return;
+    setDevMode(on);
+  };
   $('devOpen').onclick = async () => {
     if (state.busy) return;
     const r = await call('customize', { on: true }).catch(() => null);

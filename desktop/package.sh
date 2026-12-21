@@ -31,8 +31,11 @@ export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME/.cargo/registry/src=/
 #   SWPER_UPDATE_FEED  where installed copies look for updates: the latest release's update.json.
 #                      Without one, the app never checks for updates.
 #   SWPER_ISSUES_URL   where "Report a problem" opens a new issue. Without one, it only saves the report.
+# SWPER_NO_UPDATES=1: neither (scripts/self_build.sh: a copy built here must not be replaced by the release).
 origin=$(git -C $root remote get-url origin 2>/dev/null || true)
-if [[ $origin =~ 'github\.com[:/]([^/]+/[^/.]+)' ]]; then
+if [[ ${SWPER_NO_UPDATES:-} == 1 ]]; then
+  unset SWPER_UPDATE_FEED
+elif [[ $origin =~ 'github\.com[:/]([^/]+/[^/.]+)' ]]; then
   : ${SWPER_UPDATE_FEED:=https://github.com/${match[1]}/releases/latest/download/update.json}
   : ${SWPER_ISSUES_URL:=https://github.com/${match[1]}/issues/new}
   export SWPER_UPDATE_FEED SWPER_ISSUES_URL

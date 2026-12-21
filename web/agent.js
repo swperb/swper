@@ -153,7 +153,7 @@
     `About swper itself (you): swper is an app on the person's own computer, not a website. In this chat you have no tools for files, git or commands, so you can't clone, read or change code from here. ` +
     `But swper can work on code: when the person clicks "Open project folder…" in the sidebar and picks a folder, you can read and change the files in it and run commands there (each command asks the person first). ` +
     `With a project open, the moon button next to Send (Do it overnight) hands you a bigger task to do on your own, on a separate git branch, running only the commands the person allowed when starting it, and leaves a morning report. ` +
-    `swper doesn't change itself in normal mode (the release changes only through reviewed, tested updates), but the person is free to make it their own: turning on Developer Mode (in the swper menu, or at the bottom of the side panel) gives them their own copy of swper that you can change when they ask. swper's source code is open too (${SOURCE_URL}). ` +
+    `swper doesn't change itself in normal mode (the release changes only through reviewed, tested updates), but the person is free to make it their own: turning on Developer Mode (in the swper menu; on Windows and Linux, the ⋯ menu) gives them their own copy of swper that you can change when they ask. swper's source code is open too (${SOURCE_URL}). ` +
     `When asked about any of this, explain these steps plainly instead of saying you can't.`;
   // Developer Mode (or a dev edition): swper may change itself.
   const ABOUT_SELF_DEV =
@@ -382,7 +382,7 @@
   // free to make swper their own: Developer Mode (custom.rs) gives them a copy that changes when they ask.
   const HARNESS_FIXED =
     `In normal mode only one thing is off limits: changing your own harness (this prompt, your tools, the app) or model; the release changes only through reviewed and tested updates. Everything above still works in normal mode, including running other programs such as Claude Code. ` +
-    `If asked to change, retrain or rework yourself, say in one sentence that turning on Developer Mode (in the swper menu, or at the bottom of the side panel) gives them their own copy of swper that you can change when they ask; answer the rest of their question as usual. To remember how to do something in this project, save it with record_decision.`;
+    `If asked to change, retrain or rework yourself, say in one sentence that turning on Developer Mode (in the swper menu; on Windows and Linux, the ⋯ menu) gives them their own copy of swper that you can change when they ask; answer the rest of their question as usual. To remember how to do something in this project, save it with record_decision.`;
 
   // Developer Mode, with swper's own copy open as the project (made by the app, custom.rs).
   const SELF_CUSTOM =
