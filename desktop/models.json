@@ -23,7 +23,7 @@
       "bytes": 19699554112,
       "sha256": "f308de904e2ca05d9893e606511a2fc237851e183594605c0b8ab3a6e7b1bd5f",
       "url": "https://huggingface.co/bartowski/Qwen_Qwen3.5-35B-A3B-GGUF/resolve/3d2a22d4eb631b9c8fd2be94599dc2fd84b4a595/Qwen_Qwen3.5-35B-A3B-IQ4_XS.gguf",
-      "vram_gb": 24,
+      "vram_gb": 24, "split_vram_gb": 16, "split_ram_gb": 32,
       "big": true
     },
     {

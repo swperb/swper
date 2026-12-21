@@ -34,10 +34,14 @@ fn parse(v: &Value) -> Option<Expected> {
 /// mac_gb is the least memory on an Apple Silicon Mac; on a PC, vram_gb the least graphics
 /// memory of a real GPU (none counts as no GPU), else the first cpu model whose ram_gb fits.
 /// The list ends with one that fits anything, so every computer gets a model.
+/// split_vram_gb + split_ram_gb: a mixture-of-experts model also runs on a smaller card when the
+/// computer has the memory for the experts that don't fit (llama.cpp's -fit moves them; on an
+/// RTX 5080 16 GB with 32 GB, the 35B-A3B IQ4_XS writes 82-95 tokens a second, the 9B 86).
 pub fn pick(models: &[Value], mac: bool, memory_gb: u64, vram_gb: u64) -> Option<usize> {
     let need = |m: &Value, k: &str| m.get(k).and_then(|v| v.as_u64());
     models.iter().position(|m| if mac { need(m, "mac_gb").is_some_and(|g| memory_gb >= g) }
-        else { vram_gb > 0 && need(m, "vram_gb").is_some_and(|g| g > 0 && vram_gb >= g) })
+        else { vram_gb > 0 && (need(m, "vram_gb").is_some_and(|g| g > 0 && vram_gb >= g)
+            || need(m, "split_vram_gb").is_some_and(|g| vram_gb >= g && memory_gb >= need(m, "split_ram_gb").unwrap_or(u64::MAX))) })
         .or_else(|| (!mac).then(|| models.iter().position(|m| m.get("cpu").and_then(|c| c.as_bool()) == Some(true)
             && memory_gb >= need(m, "ram_gb").unwrap_or(0))).flatten())
 }
@@ -421,7 +425,9 @@ mod tests {
         assert_eq!(name(pick(list, false, 128, 0)).as_deref(), Some("Q4_K_M"), "no GPU: never a big one");
         for m in list.iter().filter(|m| m["big"] == true) { assert!(m["file"].as_str().unwrap().contains("35B-A3B")); }
         // PCs: the GPU's memory decides; without a big enough GPU, the CPU model.
-        assert_eq!(name(pick(list, false, 32, 16)).as_deref(), Some("Q8_0"));
+        assert_eq!(name(pick(list, false, 32, 16)).as_deref(), Some("Qwen_Qwen3.5-35B-A3B-IQ4_XS"), "a 5080 with 32 GB: part of the experts in system memory");
+        assert_eq!(name(step_for(list, false, 32, 16)).as_deref(), Some("Q8_0"), "the 9B answers while it downloads");
+        assert_eq!(name(pick(list, false, 16, 16)).as_deref(), Some("Q8_0"), "16 GB of memory: no room for the split");
         assert_eq!(name(pick(list, false, 32, 12)).as_deref(), Some("Q6_K"));
         assert_eq!(name(pick(list, false, 16, 8)).as_deref(), Some("Q4_K_M"));
         assert!(name(pick(list, false, 16, 4)).unwrap().contains("4B"), "a 4 GB GPU holds the 4B, not the 9B");
@@ -452,7 +458,7 @@ mod tests {
     #[test]
     fn a_big_model_comes_after_the_9b() {
         let list: Vec<Value> = serde_json::from_str(r#"[
-            {"file": "big.gguf", "mac_gb": 64, "vram_gb": 24, "big": true},
+            {"file": "big.gguf", "mac_gb": 64, "vram_gb": 24, "split_vram_gb": 16, "split_ram_gb": 32, "big": true},
             {"file": "9b.gguf", "mac_gb": 16, "vram_gb": 8},
             {"file": "4b.gguf", "mac_gb": 0, "vram_gb": 0, "cpu": true, "ram_gb": 0}]"#).unwrap();
         let f = |i: Option<usize>| i.map(|i| list[i]["file"].as_str().unwrap());
@@ -460,7 +466,10 @@ mod tests {
         assert_eq!(f(step_for(&list, true, 64, 0)), Some("9b.gguf"), "the 9B answers while the big one downloads");
         assert_eq!(f(step_for(&list, true, 32, 0)), None, "no big model, no step");
         assert_eq!(f(step_for(&list, false, 32, 24)), Some("9b.gguf"));
-        assert_eq!(f(step_for(&list, false, 32, 16)), None);
+        assert_eq!(f(pick(&list, false, 32, 16)), Some("big.gguf"), "16 GB card + 32 GB: the experts that don't fit go to system memory");
+        assert_eq!(f(step_for(&list, false, 32, 16)), Some("9b.gguf"));
+        assert_eq!(f(pick(&list, false, 16, 16)), Some("9b.gguf"), "not enough system memory for the split");
+        assert_eq!(f(pick(&list, false, 64, 12)), Some("9b.gguf"), "a 12 GB card stays on the 9B");
         assert_eq!(f(step_for(&list, false, 64, 0)), None, "no GPU: the CPU model, never a big one");
     }
 

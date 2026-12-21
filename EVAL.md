@@ -227,6 +227,24 @@ on the GPU:
 145 on the 2B). So `ngram-mod` is on by default (`desktop/src/server.rs`); `SWPER_SPEC=none` turns
 it off.
 
+### 2026-12-21 — the 35B-A3B on a 16 GB card (BIGRIG: RTX 5080 16 GB, Ryzen 5 5600X, 32 GB, CUDA)
+
+Qwen3.5-35B-A3B IQ4_XS (19.7 GB) doesn't fit a 16 GB card, but it's a mixture of experts: only
+about 3B of its weights are read per word, so the experts of some layers can sit in system memory
+at little cost. llama.cpp's `-fit on` picks how many.
+
+| | 9B Q8_0, all on the GPU | 35B-A3B IQ4_XS, 64K context | 35B-A3B IQ4_XS, 128K context |
+|---|---|---|---|
+| Writing (tokens a second) | 86 | 92–95 | 81–83 |
+| Reading a 2K prompt (llama-bench) | ~4,100 | 1,060–1,470 | 1,060–1,470 |
+| Graphics memory used | 14.7 GB | 14.6 GB | 14.6 GB |
+| Layers whose experts go to system memory | none | ~15 of 40 | ~19 of 40 |
+
+llama-bench with fixed offload: 8 layers 132, 12 layers 108, 16 layers 84 tokens a second.
+Quality is the 35B-A3B's from the Mac runs above (38/39, chat 62/63, against 37/39 and 58/63).
+So a PC with a 16 GB card and 32 GB of memory now gets it (`split_vram_gb`/`split_ram_gb` in
+`desktop/models.json`); the cost is slower reading of long prompts.
+
 ### 2026-12-21 — any toolchain: the first run of the four new tasks (Mac, 9B Q6_K + `ngram-mod`, 32K)
 
 | Task | Result |
