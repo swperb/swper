@@ -173,6 +173,9 @@ const results = e => e.filter(x => x.type === 'tool').map(x => x.result);
     assert.ok(!systemPrompt('chat', '', '2026-12-20', []).includes('Open project folder'), 'plain chat prompt unchanged');
     assert.ok(systemPrompt('chat', '', '2026-12-20', [], { aboutProjects: true }).endsWith(ABOUT_PROJECTS));
     assert.ok(!systemPrompt('coder', 'x', '2026-12-20', [], { aboutProjects: true }).includes(ABOUT_PROJECTS), 'project mode has real tools instead');
+    // "Offline" isn't "isolated": project mode says run_command reaches other installed tools.
+    assert.match(systemPrompt('coder', 'x', '2026-12-20'), /claude -p/);
+    assert.ok(!systemPrompt('chat', '', '2026-12-20', []).includes('claude -p'), 'plain chat has no commands to run');
     const seen = [];
     const a = new Agent({ today: '2026-12-20' });
     a.complete = async () => { seen.push(a.messages[0].content); return { content: 'ok', toolCalls: [] }; };

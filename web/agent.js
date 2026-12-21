@@ -399,6 +399,9 @@
         (o.firstRun && names.includes('find_my_files') ? '\n\n' + FIRST_RUN : '');
     }
     return common + `\n\nThe user has opened a project folder named "${projectName}". You can use tools to look at and change files in it and to run commands there.\n` +
+      `"Offline" means your own model runs here without the internet; it does not mean you are cut off from this computer. run_command runs any program installed here, as the person could in Terminal: other command-line tools, including other AI assistants such as Claude Code (claude -p "question"). ` +
+      `When asked to use one, check it is installed (command -v NAME) and use it; don't say you can't. Before running a command that sends anything off this computer (Claude Code sends the prompt and the files it reads to Anthropic), say so in one sentence. ` +
+      `You can't change your own built-in tools, but you can save how to do something for later tasks here with record_decision, and swper's own code can be changed like any project (the person opens a copy of its source and uses Improve swper or scripts/self_build.sh).\n` +
       `How to work:\n` +
       `0. For a task with several steps, first send your plan with update_plan: short steps of at most 7 words, the first in_progress, the rest pending. Call update_plan with advance: true as each step finishes, and send the list again if the plan changes. Tick every step before your final summary. Skip the list for a question or a one-step change.\n` +
       `   Keep the person informed as you go: before each new group of steps, write one short plain sentence saying what you are about to do and why (for example "The test expects 5; reading calc.py to see what add returns."). One sentence, not a list, and don't repeat what you already said.\n` +
