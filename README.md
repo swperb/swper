@@ -23,7 +23,9 @@ if it's the lighter one.
 - **Windows:** run `swper_VERSION_x64-setup.exe`. It installs for you alone, with no admin
   prompt. swper isn't code-signed on Windows yet, so the first time, Windows shows "Windows
   protected your PC": click **More info**, then **Run anyway**. An NVIDIA card with 8 GB or more
-  makes it fast; without one it runs on the processor, more slowly.
+  makes it fast: swper runs llama.cpp's CUDA build on it (NVIDIA driver 551.61 or newer), and its
+  Vulkan build where CUDA can't run. The first start on an RTX 50 card takes a few extra minutes
+  while the driver prepares the GPU code. Without a GPU it runs on the processor, more slowly.
 - **Linux:** make the `.AppImage` executable and run it, or install the `.deb`.
 
 On first launch swper downloads the model that suits your computer (6–10 GB) and checks it
@@ -81,7 +83,8 @@ pick a model. You just get your task done.
 
 swper is a small, readable codebase: a [Tauri](https://tauri.app) desktop app (Rust) around a
 shared web page whose agent loop (`web/agent.js`) is the same one the evals run. The model is
-[Qwen3.5-9B](https://huggingface.co/Qwen/Qwen3.5-9B) (Apache-2.0), run by
+[Qwen3.5-9B](https://huggingface.co/Qwen/Qwen3.5-9B) (Apache-2.0), or
+[Qwen3.5-35B-A3B](https://huggingface.co/Qwen/Qwen3.5-35B-A3B) on 64 GB Macs and 24 GB GPUs, run by
 [llama.cpp](https://github.com/ggml-org/llama.cpp) on 127.0.0.1 with a random key.
 
 - **Start here:** [CONTRIBUTING.md](CONTRIBUTING.md) covers the architecture, building, tests,

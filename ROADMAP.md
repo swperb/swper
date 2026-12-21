@@ -112,8 +112,9 @@ small model finishes the task, and swper tunes itself to whatever it lands on.
   model to the machines on a company or home network, sharing time between people, with
   per-device keys and nothing leaving the network.
 - **Qwen only, for now.** The indexer shortlists pinned Qwen models: the 9B's quantizations, and
-  larger Qwen models (such as the 27B or the 35B-A3B mixture-of-experts) for big GPUs once
-  they're measured. Each must pass the evals and safety evals before it can be chosen.
+  larger Qwen models for big machines once they're measured: the 35B-A3B mixture-of-experts is
+  in (64 GB Macs, 24 GB GPUs and up; EVAL.md, 2026-12-21); the 27B and 122B-A10B wait for a machine
+  that can test them. Each must pass the evals and safety evals before it can be chosen.
 
 ## v0.3
 - **Tool connections (MCP client).** Connect to MCP servers on the person's own machine (calendar, notes, databases, home automation). Each tool needs approval the first time, and only tools relevant to the request are offered to the model.

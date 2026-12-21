@@ -22,14 +22,17 @@ struct HardwareProfile {
     let memoryGB: Int
     let appleSilicon: Bool
     let contextSize: Int     // tokens; 0 when this Mac can't run swper
-    let tier: String         // which model fits: "full" (9B), "small" (4B) or "tiny" (2B)
+    let tier: String         // which model fits: "big" (35B-A3B), "full" (9B), "small" (4B) or "tiny" (2B)
     let problem: String?     // one plain sentence for the person, or nil
 
     /// The model and context for a Mac with this much memory. There is no floor: every Apple
     /// Silicon Mac gets the biggest model it can hold (INSTALL-DESIGN.md). Measured on the 4B
-    /// (2026-12-20): about 4.3 GB in use with 16K of context.
+    /// (2026-12-20): about 4.3 GB in use with 16K of context. The 35B-A3B's context costs about
+    /// 0.7 GB per 32K (10 of its 40 layers keep a cache), on top of its 37.8 GB file.
     static func fit(memoryGB gb: Int) -> (tier: String, context: Int) {
         switch gb {
+        case 96...: return ("big", 262144)    // 35B-A3B Q8_0, est. ~45 GB (not yet measured on a 96 GB Mac)
+        case 64...: return ("big", 131072)    // 35B-A3B Q8_0, est. ~42 GB (not yet measured on a 64 GB Mac)
         case 48...: return ("full", 262144)   // 9B, ~13 GB
         case 24...: return ("full", 131072)   // 9B, ~11.5 GB
         case 16...: return ("full", 32768)    // 9B, ~8.5 GB
@@ -231,6 +234,10 @@ final class ModelServer {
 // launch swper copies that one first and answers with it within seconds, while the full model
 // copies in the background ("upgrade"). The page asks to switch between turns (switchModel).
 // Once the full model is in place the small one is deleted; later launches use the full model.
+//
+// Big Macs (64 GB or more, HardwareProfile.fit) keep a bigger model, always downloaded. There the
+// 4B answers first, then the 9B (copied from the disk image or downloaded), then the big model,
+// each switching between turns; nobody waits for the big download.
 
 /// Streams a URL to a file while hashing it, resuming a partial file when the server allows.
 /// Used for the model (first launch, when the disk image doesn't carry it) and for updates.
@@ -302,11 +309,12 @@ final class ModelInstaller {
     private var upPhase = ""           // "", waiting, copying, ready, failed
     private var upMessage = ""
     private var upProgress = 0.0
-    private(set) var fullPath: String?
+    private var fullPath: String?      // the next model up, ready for the page's switchModel
     private(set) var quickDownload = false   // the small model is being fetched before the first answer
 
     /// A pinned model from Info.plist: file, size, SHA-256, and where to download it when no disk
-    /// image carries it (only https). SwperModel is the 9B, SwperQuickModel the 4B, SwperTinyModel the 2B.
+    /// image carries it (only https). SwperModel is the 9B, SwperQuickModel the 4B, SwperTinyModel
+    /// the 2B, SwperBigModel the one big Macs keep (scripts/build_app.sh writes them all).
     static func expected(_ prefix: String) -> Expected? {
         let info = Bundle.main.infoDictionary ?? [:]
         guard let f = info[prefix + "File"] as? String, let h = info[prefix + "SHA256"] as? String,
@@ -315,16 +323,21 @@ final class ModelInstaller {
         let url = URL(string: s).flatMap { $0.scheme == "https" ? $0 : nil }
         return Expected(file: f, bytes: b, sha256: h.lowercased(), url: url)
     }
-    /// The model this Mac keeps: the 9B on 16 GB or more, the 4B on 8-15 GB, the 2B below that.
-    /// The quick model answers first only when a bigger one is on its way.
+    /// The model this Mac keeps (HardwareProfile.fit): the big one on big Macs, the 9B on 16 GB or
+    /// more, the 4B on 8-15 GB, the 2B below that. The quick model answers first only when a bigger
+    /// one is on its way; step is the 9B, which answers next on a Mac that keeps a big model.
     let expected: Expected?
     let quick: Expected?
+    let step: Expected?
     init(tier: String = HardwareProfile.detect().tier) {
         let full = ModelInstaller.expected("SwperModel"), small = ModelInstaller.expected("SwperQuickModel")
         switch tier {
-        case "small": expected = small ?? full; quick = nil
-        case "tiny": expected = ModelInstaller.expected("SwperTinyModel") ?? small ?? full; quick = nil
-        default: expected = full; quick = small
+        case "small": expected = small ?? full; quick = nil; step = nil
+        case "tiny": expected = ModelInstaller.expected("SwperTinyModel") ?? small ?? full; quick = nil; step = nil
+        case "big":
+            let big = ModelInstaller.expected("SwperBigModel")
+            expected = big ?? full; quick = small; step = big == nil ? nil : full
+        default: expected = full; quick = small; step = nil
         }
     }
 
@@ -349,7 +362,27 @@ final class ModelInstaller {
         return ["phase": phase, "message": msg, "detail": detail, "progress": progress, "quickFirst": quickDownload,
                 "upgrade": ["phase": upPhase, "message": upMsg, "progress": upProgress]]
     }
-    func setFull(_ p: String) { lock.lock(); fullPath = p; lock.unlock() }
+    /// A better model is in place: the page switches to it between turns (switchModel).
+    func offer(_ p: String) { lock.lock(); fullPath = p; upPhase = "ready"; upMessage = ""; upProgress = 1; lock.unlock() }
+    /// The model to switch to now, once. A later one may be on its way behind it.
+    func takeOffer() -> String? {
+        lock.lock(); defer { lock.unlock() }
+        let p = fullPath; fullPath = nil
+        if p != nil, upPhase == "ready" { upPhase = "" }
+        return p
+    }
+    func isFinal(_ path: String) -> Bool { expected.map { URL(fileURLWithPath: path).lastPathComponent == $0.file } ?? true }
+
+    /// What answers on a launch before the model this Mac keeps is in place: the 9B if it's here
+    /// already (a big download was cut short), else the small model, else (no small one to be had)
+    /// the 9B, copied or downloaded first. Then the models to get behind it, best last.
+    func standIn() -> (path: String, next: [Expected])? {
+        guard let e = expected else { return nil }
+        if let s = step, let p = installed(s) { return (p, [e]) }
+        if let p = prepareQuick() { return (p, [step, e].compactMap { $0 }) }
+        if let s = step, let p = prepare(s, background: false) { return (p, [e]) }
+        return nil
+    }
 
     /// A model that can be used now, without copying, or nil.
     func readyModel() -> String? {
@@ -396,7 +429,7 @@ final class ModelInstaller {
         if let source = findSource(q) { return copy(from: source, q, background: false) }
         // The release download carries no model: fetch the small one first (a third of the size),
         // so the first answer comes minutes sooner, then the full one behind it.
-        guard let url = q.url, expected.flatMap({ findSource($0) }) == nil else { return nil }
+        guard let url = q.url, (step ?? expected).flatMap({ findSource($0) }) == nil else { return nil }
         lock.lock(); quickDownload = true; lock.unlock()
         defer { lock.lock(); quickDownload = false; lock.unlock() }
         while true {
@@ -413,6 +446,10 @@ final class ModelInstaller {
     func prepare(background: Bool = false) -> String? {
         if let p = readyModel() { return p }
         guard let e = expected else { set("failed", "This copy of swper is incomplete. Please download it again.|No model is pinned in Info.plist.", background: background); return nil }
+        return prepare(e, background: background)
+    }
+    func prepare(_ e: Expected, background: Bool) -> String? {
+        if let p = installed(e) { return p }
         while true {
             guard let source = findSource(e) else {
                 if let url = e.url {
@@ -475,17 +512,18 @@ final class ModelInstaller {
     }
 
     /// Deletes everything in the models folder except the current models, their markers and `extra`.
+    /// With quickToo, the models that only stand in while the kept one arrives go as well.
     func removeOthers(keeping extra: Set<String>, quickToo: Bool = false) {
         let fm = FileManager.default
         var keep = extra
-        for e in [expected, quickToo ? nil : quick].compactMap({ $0 }) { keep.formUnion([e.file, e.file + ".sha256", "." + e.file + ".partial", "." + e.file + ".download"]) }
+        for e in ([expected] + (quickToo ? [] : [quick, step])).compactMap({ $0 }) { keep.formUnion([e.file, e.file + ".sha256", "." + e.file + ".partial", "." + e.file + ".download"]) }
         for f in (try? fm.contentsOfDirectory(atPath: ModelInstaller.modelsDir.path)) ?? [] where !keep.contains(f) {
             try? fm.removeItem(at: ModelInstaller.modelsDir.appendingPathComponent(f))
         }
     }
 
-    /// Once the full model answers, the small one isn't needed (2.7 GB back). A server that still
-    /// has it open keeps its copy until it stops.
+    /// Once the model this Mac keeps answers, the small one (and on a big Mac the 9B) isn't needed.
+    /// A server that still has one open keeps its copy until it stops.
     func removeQuick() { if expected.flatMap(installed) != nil { removeOthers(keeping: [], quickToo: true) } }
 
     /// Copies a model, hashing as it goes. Returns its path, or nil after set("failed", ...).
@@ -1860,19 +1898,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         DispatchQueue.global(qos: .userInitiated).async {
             // Not a failure: this Mac can't run swper yet. The page says so calmly, with no report button.
             if let problem = self.server.hardware.problem { self.installer.set("unsupported", problem); return }
-            // First launch: answer with the small model right away, copy the full one behind it.
-            if self.installer.readyModel() == nil, let quick = self.installer.prepareQuick() {
+            // First launch: answer with the small model right away, copy the full one behind it
+            // (on a big Mac: the 9B, then the big one).
+            if self.installer.readyModel() == nil, let (first, next) = self.installer.standIn() {
                 do {
                     // The small model needs little context to be useful, and less memory leaves
                     // the Mac responsive while the full model copies.
-                    try self.server.start(model: quick, ctx: 32768)
+                    let small = URL(fileURLWithPath: first).lastPathComponent == self.installer.quick?.file
+                    try self.server.start(model: first, ctx: small ? 32768 : 0)
                     self.quickMode = true
                     self.installer.set("ready")
                 } catch { self.installer.set("failed", "swper couldn't start. Opening it again usually fixes this.|\(error.localizedDescription)"); return }
                 _ = self.server.waitHealthy(timeout: 120)   // don't slow the first answer with a big copy
-                if let full = self.installer.prepare(background: true) {
-                    self.installer.setFull(full)
-                    self.installer.set("ready", background: true)
+                for e in next {
+                    guard let path = self.installer.prepare(e, background: true) else { return }
+                    self.installer.offer(path)
                     // Tell the page now: a hidden window's timers are throttled, so its poll can stall.
                     DispatchQueue.main.async { self.web.evaluateJavaScript("window.swperUpgradeReady && window.swperUpgradeReady()") }
                 }
@@ -1885,13 +1925,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
     }
 
-    /// Moves from the small model to the full one; the page calls this between turns. With
-    /// memory to spare the new server loads while the old one still answers; on 16 GB Macs the
-    /// small one stops first. Replies once the full model answers /health.
+    /// Moves up to the better model that's ready; the page calls this between turns. With memory
+    /// to spare for both, the new server loads while the old one still answers; otherwise (16 GB
+    /// Macs, or a big model) the old one stops first. Replies once the new one answers /health.
     func switchToFull() throws -> [String: Any] {
-        guard quickMode, let full = installer.fullPath else { return configDict() }
+        guard quickMode, let full = installer.takeOffer() else { return configDict() }
         let next = ModelServer()
-        let overlap = server.hardware.memoryGB >= 24
+        let size = { (p: String?) in Double(p.flatMap { self.installer.fileSize(URL(fileURLWithPath: $0)) } ?? 0) / 1e9 }
+        let overlap = size(server.modelPath) + size(full) + 4 <= Double(server.hardware.memoryGB) * 0.7
         if !overlap { server.stopAndWait() }
         starting = next
         defer { starting = nil }
@@ -1902,9 +1943,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
         let old = server
         server = next
-        quickMode = false
+        quickMode = !installer.isFinal(full)   // the 9B, with the big model still on its way
         if overlap { old.stop() }
-        installer.removeQuick()
+        if !quickMode { installer.removeQuick() }
         return configDict()
     }
 

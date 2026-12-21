@@ -1,6 +1,31 @@
 {
-  "_comment": "The models swper can install, best first, pinned by size and SHA-256. swper takes the first one this computer can run: mac_gb is the least memory for an Apple Silicon Mac, vram_gb the least graphics memory for a PC with a GPU, and cpu marks the ones for PCs without a big enough GPU (ram_gb: the least memory for that one). There is no floor: the last entry runs anywhere. Qwen3.5 (Apache-2.0), quantized by bartowski, at pinned commits. quick is the small model that answers on a new install while a bigger one copies or downloads; on a computer where it is itself the best fit, it is simply the model.",
+  "_comment": "The models swper can install, best first, pinned by size and SHA-256. swper takes the first one this computer can run: mac_gb is the least memory for an Apple Silicon Mac, vram_gb the least graphics memory for a PC with a GPU, and cpu marks the ones for PCs without a big enough GPU (ram_gb: the least memory for that one). There is no floor: the last entry runs anywhere. big marks the models above the 9B (Qwen3.5-35B-A3B, a mixture-of-experts model that reads about 3B of its weights per word): always downloaded, and only after the 9B that fits without them, which answers meanwhile. Qwen3.5 (Apache-2.0), quantized by bartowski, at pinned commits. quick is the small model that answers on a new install while a bigger one copies or downloads; on a computer where it is itself the best fit, it is simply the model.",
   "models": [
+    {
+      "file": "Qwen_Qwen3.5-35B-A3B-Q8_0.gguf",
+      "bytes": 37812647744,
+      "sha256": "aab4d944b2d2cf26bfad662f3ee0a0a55511dfc2eb6d7454c4a172662a9213c8",
+      "url": "https://huggingface.co/bartowski/Qwen_Qwen3.5-35B-A3B-GGUF/resolve/3d2a22d4eb631b9c8fd2be94599dc2fd84b4a595/Qwen_Qwen3.5-35B-A3B-Q8_0.gguf",
+      "mac_gb": 64,
+      "vram_gb": 48,
+      "big": true
+    },
+    {
+      "file": "Qwen_Qwen3.5-35B-A3B-Q5_K_M.gguf",
+      "bytes": 25913186112,
+      "sha256": "0ef826fe6712b44282bb1911fd8c575564fc25efc24d5c734fafe4d03bb8a99c",
+      "url": "https://huggingface.co/bartowski/Qwen_Qwen3.5-35B-A3B-GGUF/resolve/3d2a22d4eb631b9c8fd2be94599dc2fd84b4a595/Qwen_Qwen3.5-35B-A3B-Q5_K_M.gguf",
+      "vram_gb": 32,
+      "big": true
+    },
+    {
+      "file": "Qwen_Qwen3.5-35B-A3B-IQ4_XS.gguf",
+      "bytes": 19699554112,
+      "sha256": "f308de904e2ca05d9893e606511a2fc237851e183594605c0b8ab3a6e7b1bd5f",
+      "url": "https://huggingface.co/bartowski/Qwen_Qwen3.5-35B-A3B-GGUF/resolve/3d2a22d4eb631b9c8fd2be94599dc2fd84b4a595/Qwen_Qwen3.5-35B-A3B-IQ4_XS.gguf",
+      "vram_gb": 24,
+      "big": true
+    },
     {
       "file": "Qwen_Qwen3.5-9B-Q8_0.gguf",
       "bytes": 9804541984,

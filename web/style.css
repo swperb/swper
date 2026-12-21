@@ -300,3 +300,4 @@ body.panel-off .panel { display: none; }
 /* A small label beside a name, e.g. "Preview". */
 .tag { display: inline-block; margin-left: 4px; padding: 0 5px; border: 1px solid var(--line, #ccc); border-radius: 4px;
   font-size: 10px; line-height: 15px; color: var(--muted, #888); vertical-align: 1px; }
+#machineHint.warn { color: var(--bad); }
