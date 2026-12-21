@@ -564,6 +564,8 @@
       this.messages.push({ role: 'user', content: userText });
       const taskStart = this.messages.length - 1;
       let planNudged = false;
+      // The last test or build command run in this turn, and files changed since it ran.
+      let lastCheck = null, changedSince = new Set(), checkNudged = false;
       for (let step = 0; step < this.maxSteps; step++) {
         if (step > 0) this.deliver();
         this.emit({ type: 'turn_start', step });
@@ -598,6 +600,13 @@
           this.messages.push({ role: 'user', content: `(Your task list still shows ${open} as not done. If those steps are done, tick them with update_plan; if not, finish them or say plainly what's left. Then give your final summary.)` });
           continue;
         }
+        // Finished after changing files it had tested earlier, without testing again: small models
+        // often fix one problem and stop. Ask once to rerun the check, so a second problem shows.
+        if (!r.toolCalls.length && !checkNudged && r.finish !== 'length' && lastCheck && changedSince.size) {
+          checkNudged = true;
+          this.messages.push({ role: 'user', content: `(You changed ${[...changedSince].join(', ')} after your last test run. Run \`${lastCheck}\` again to confirm it passes now; if anything still fails, fix it and run it again. Then give your final summary.)` });
+          continue;
+        }
         if (!r.toolCalls.length) {
           if (r.finish === 'length') this.emit({ type: 'notice', text: 'The answer was cut off because it got too long.' });
           await this.learn(userText, taskStart, signal, false);
@@ -608,6 +617,9 @@
           if (signal && signal.aborted) throw new Error('stopped');
           const out = await this.runTool(c);
           this.messages.push({ role: 'tool', tool_call_id: c.id, content: clip(out) });
+          let a = {}; try { a = c.args ? JSON.parse(c.args) : {}; } catch (_) {}
+          if (c.name === 'run_command' && CHECK_CMD.test(String(a.command || ''))) { lastCheck = String(a.command).slice(0, 200); changedSince.clear(); }
+          else if ((c.name === 'edit_file' || c.name === 'write_file') && a.path) changedSince.add(String(a.path));
         }
         this.compact();
       }

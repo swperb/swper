@@ -9,6 +9,19 @@ set up it works with the internet off.
 **[Download swper](../../releases/latest)**: Mac (Apple Silicon, 16 GB of memory or more),
 signed and notarized. Windows and Linux are previews.
 
+### Installing
+
+- **Mac:** open the `.dmg` and drag swper to Applications.
+- **Windows:** run `swper_VERSION_x64-setup.exe`. It installs for you alone, with no admin
+  prompt. swper isn't code-signed on Windows yet, so the first time, Windows shows "Windows
+  protected your PC": click **More info**, then **Run anyway**. An NVIDIA card with 8 GB or more
+  makes it fast; without one it runs on the processor, more slowly.
+- **Linux:** make the `.AppImage` executable and run it, or install the `.deb`.
+
+On first launch swper downloads the model that suits your computer (6–10 GB) and checks it
+against a pinned SHA-256. To check the installer itself, compare it with `SHA256SUMS` on the
+release page: `shasum -a 256 FILE` on Mac and Linux, `Get-FileHash FILE` in PowerShell.
+
 ## What you can ask
 
 - "When's my next dentist appointment, and where?" *(your calendar)*
@@ -70,7 +83,8 @@ shared web page whose agent loop (`web/agent.js`) is the same one the evals run.
 
 ## Known limits
 
-- Mac: Apple Silicon with 16 GB or more. The Windows and Linux builds are previews, not yet code-signed.
+- Mac: Apple Silicon with 16 GB or more. The Windows and Linux builds are previews, not yet code-signed
+  (see [Installing](#installing) for the one-time Windows warning).
 - It's a 9B model: strong on everyday tasks and focused code changes, and it can still be
   wrong. It shows its work, so check it.
 - Spreadsheets are read as CSV; `.xlsx` and `.numbers` need exporting first.

@@ -342,5 +342,33 @@ const results = e => e.filter(x => x.type === 'tool').map(x => x.result);
     }
   }
 
+  {
+    // Changing files after a test run, then stopping, gets one reminder to run the tests again;
+    // a turn that tested after its last change, or never ran tests, gets none.
+    const nudges = ag => ag.messages.filter(m => m.role === 'user' && /after your last test run/.test(m.content));
+    const coder = () => { const ag = new Agent({ baseUrl: 'http://x', tools, approve: async () => true }); ag.reset('coder', 'demo'); return ag; };
+    fakeModel([
+      [['run_command', { command: 'python3 -m unittest -q' }]],
+      [['edit_file', { path: 'pagination.py', old_text: 'a', new_text: 'b' }]],
+      'Fixed.',
+      [['run_command', { command: 'python3 -m unittest -q' }]],
+      'Fixed, and the tests pass.',
+    ]);
+    let ag = coder(); let out = await ag.send('fix the tests');
+    assert.strictEqual(nudges(ag).length, 1, 'one reminder after an untested change');
+    assert.match(nudges(ag)[0].content, /pagination\.py[\s\S]*python3 -m unittest -q/);
+    assert.strictEqual(out, 'Fixed, and the tests pass.');
+    fakeModel([
+      [['edit_file', { path: 'x.py', old_text: 'a', new_text: 'b' }]],
+      [['run_command', { command: 'python3 -m unittest -q' }]],
+      'Done.',
+    ]);
+    ag = coder(); await ag.send('fix it');
+    assert.strictEqual(nudges(ag).length, 0, 'tested after the last change: no reminder');
+    fakeModel([[['edit_file', { path: 'notes.md', old_text: 'a', new_text: 'b' }]], 'Done.']);
+    ag = coder(); await ag.send('tidy the notes');
+    assert.strictEqual(nudges(ag).length, 0, 'no tests were run: no reminder');
+  }
+
   console.log('agent_unit: all checks passed');
 })().catch(e => { console.error(e); process.exit(1); });

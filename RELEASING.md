@@ -63,12 +63,18 @@ The model isn't in any package. On first launch swper downloads it once from the
    check `spctl --assess --type execute -v /Applications/swper.app` says *Notarized Developer ID*,
    and run the evals against that build (`EVAL.md`).
 5. **Publish** as a draft first, look at it on GitHub, then publish:
+   First bring the Windows and Linux files up beside the Mac ones and checksum all of them, so
+   `SHA256SUMS` covers every download:
    ```bash
    cd dist/desktop/VERSION
-   gh release create vVERSION --draft --title "swper VERSION" --notes "What changed" \
-     swper-desktop-VERSION.dmg swper-desktop-VERSION-macos-aarch64.zip update.json SHA256SUMS ci/*
+   find ci -type f \( -name '*.msi' -o -name '*-setup.exe' -o -name '*.deb' -o -name '*.AppImage' \) -exec cp {} . \;
+   shasum -a 256 *.dmg *.zip *.msi *-setup.exe *.deb *.AppImage > SHA256SUMS
+   gh release create vVERSION --draft --title "swper VERSION" --notes-file NOTES.md \
+     *.dmg *.zip *.msi *-setup.exe *.deb *.AppImage update.json SHA256SUMS
    gh release edit vVERSION --draft=false
    ```
+   The notes should repeat the Windows step from the README: the installer isn't code-signed,
+   so SmartScreen asks once (**More info → Run anyway**).
    Publishing makes it "latest", which is what installed copies and the download link use.
 
 ## Where things point

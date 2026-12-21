@@ -214,7 +214,8 @@ fn terminate(pid: u32) {
 }
 
 /// A server left behind by a swper that was killed keeps ~8 GB. On Unix its parent becomes
-/// pid 1; stop those. Servers of other swper copies that are still running stay.
+/// pid 1; on Windows the swper recorded as its owner is gone. Stop those. Servers of other
+/// swper copies that are still running stay.
 pub fn stop_orphans() {
     let Ok(entries) = std::fs::read_dir(servers_dir()) else { return };
     for e in entries.flatten() {
@@ -237,6 +238,28 @@ pub fn stop_orphans() {
                 eprintln!("swper: stopped a model server (pid {pid}) left running by a swper that quit unexpectedly");
             }
         }
+        #[cfg(windows)]
+        {
+            let owner: u32 = std::fs::read_to_string(e.path()).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
+            if image_of(pid).eq_ignore_ascii_case("llama-server.exe") {
+                if owner != 0 && !image_of(owner).is_empty() { continue; }   // its swper is still running
+                let _ = Command::new("taskkill").args(["/F", "/PID", &pid.to_string()])
+                    .stdout(Stdio::null()).stderr(Stdio::null()).status();
+                eprintln!("swper: stopped a model server (pid {pid}) left running by a swper that quit unexpectedly");
+            }
+        }
         let _ = std::fs::remove_file(e.path());
     }
+}
+
+/// The program name of a running process ("" if there is none), from tasklist.
+#[cfg(windows)]
+fn image_of(pid: u32) -> String {
+    use std::os::windows::process::CommandExt;
+    let out = Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+        .creation_flags(0x0800_0000)   // CREATE_NO_WINDOW: no console flashes up
+        .stderr(Stdio::null()).output();
+    let text = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+    // "llama-server.exe","1234",...  or an INFO line when nothing matches
+    text.lines().next().filter(|l| l.starts_with('"')).and_then(|l| l.split('"').nth(1)).unwrap_or("").to_string()
 }

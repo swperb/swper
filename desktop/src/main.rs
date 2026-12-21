@@ -128,7 +128,7 @@ fn index_and_start(host: &Host, model: std::path::PathBuf) {
         record.0["context"] = smaller.into();
     };
     // Measure once per machine, model and context; otherwise keep what was measured before.
-    let same = known == Some(plan.context) && before.0.get("measured").is_some_and(|m| !m.is_null());
+    let same = known == Some(plan.context) && before.0.get("measured").is_some_and(|m| m.get("warm").is_some());   // 0.1.0 measured cold
     if same { record = before; }
     else {
         let key = host.server.lock().unwrap().key.clone();
@@ -491,7 +491,44 @@ pub static PERSONAL: std::sync::LazyLock<personal::Personal> = std::sync::LazyLo
 static UPDATER: std::sync::OnceLock<updater::Updater> = std::sync::OnceLock::new();
 static DEV: std::sync::LazyLock<Mutex<devweb::DevState>> = std::sync::LazyLock::new(Default::default);
 
+/// Mac and Linux: a stop signal (kill, Ctrl-C, a closed terminal) quits swper the normal way,
+/// so the model server stops with it instead of keeping its memory. The handler only writes a
+/// byte to a pipe (all a signal handler may safely do); a thread reads it and quits. Handlers,
+/// unlike a blocked signal mask, are reset in the programs swper starts, so they still stop normally.
+#[cfg(unix)]
+fn quit_on_stop_signals() {
+    static PIPE_WRITE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+    extern "C" fn on_signal(_: libc::c_int) {
+        let fd = PIPE_WRITE.load(std::sync::atomic::Ordering::Relaxed);
+        if fd >= 0 { unsafe { libc::write(fd, [1u8].as_ptr().cast(), 1); } }
+    }
+    unsafe {
+        let mut fds = [0; 2];
+        if libc::pipe(fds.as_mut_ptr()) != 0 { return; }
+        for fd in fds { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC); }
+        PIPE_WRITE.store(fds[1], std::sync::atomic::Ordering::Relaxed);
+        let read_fd = fds[0];
+        std::thread::spawn(move || {
+            let mut b = [0u8; 1];
+            while libc::read(read_fd, b.as_mut_ptr().cast(), 1) < 0 {}   // retry if interrupted
+            match STOP_APP.get() {
+                Some(app) => app.exit(0),   // runs RunEvent::Exit, which stops the model server
+                None => std::process::exit(0),   // nothing started yet
+            }
+        });
+        let mut act: libc::sigaction = std::mem::zeroed();
+        act.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        act.sa_flags = libc::SA_RESTART;
+        libc::sigemptyset(&mut act.sa_mask);
+        for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] { libc::sigaction(sig, &act, std::ptr::null_mut()); }
+    }
+}
+#[cfg(unix)]
+static STOP_APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
+
 fn main() {
+    #[cfg(unix)]
+    quit_on_stop_signals();
     let mut context = tauri::generate_context!();
     // Dev mode: the page comes from SWPER_WEB on disk and reloads when it changes.
     if let Some(dir) = devweb::dir() {
@@ -508,6 +545,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![swper])
         .on_menu_event(menu::on_event)
         .setup(|app| {
+            #[cfg(unix)]
+            let _ = STOP_APP.set(app.handle().clone());
             let h = app.handle().clone();
             std::thread::spawn(move || start_up(h));
             let h2 = app.handle().clone();

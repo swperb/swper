@@ -111,13 +111,21 @@ pub fn next_context(failed: u32) -> Option<u32> {
 /// Reading and writing speed, from a short timed prompt to the running model server.
 pub fn measure(port: u16, key: &str) -> Option<(f64, f64)> {
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(120))).http_status_as_error(false).build().into();
+    let run = |prompt: String, n: u32| -> Option<(f64, f64)> {
+        let body = json!({"prompt": prompt, "n_predict": n, "cache_prompt": false, "temperature": 0});
+        let mut r = agent.post(&format!("http://127.0.0.1:{port}/completion")).header("Authorization", &format!("Bearer {key}"))
+            .header("Content-Type", "application/json").send(body.to_string()).ok()?;
+        let v: Value = serde_json::from_slice(&r.body_mut().with_config().limit(1 << 20).read_to_vec().ok()?).ok()?;
+        let t = v.get("timings")?;
+        Some((t.get("prompt_per_second")?.as_f64()?, t.get("predicted_per_second")?.as_f64()?))
+    };
+    // The first request after loading is slow (the GPU sets itself up), and its speed is no guide
+    // to everyday use: warm up first, then keep the better of two runs.
+    run("Hello.".into(), 8)?;
     let text = "A household keeps notes on bills, school forms, repairs and recipes. ".repeat(40);
-    let body = json!({"prompt": format!("{text}\nIn one sentence, what are these notes about?"), "n_predict": 48, "cache_prompt": false, "temperature": 0});
-    let mut r = agent.post(&format!("http://127.0.0.1:{port}/completion")).header("Authorization", &format!("Bearer {key}"))
-        .header("Content-Type", "application/json").send(body.to_string()).ok()?;
-    let v: Value = serde_json::from_slice(&r.body_mut().with_config().limit(1 << 20).read_to_vec().ok()?).ok()?;
-    let t = v.get("timings")?;
-    Some((t.get("prompt_per_second")?.as_f64()?, t.get("predicted_per_second")?.as_f64()?))
+    let ask = |i: u32| format!("{text}\nIn one sentence (note {i}), what are these notes about?");
+    let (a, b) = (run(ask(1), 48)?, run(ask(2), 48).unwrap_or((0.0, 0.0)));
+    Some((a.0.max(b.0), a.1.max(b.1)))
 }
 
 /// What swper learned about this machine, kept in machine.json.
@@ -146,7 +154,7 @@ impl Record {
         let note = if gen_tps < 5.0 { format!("Writes about {speed} tokens a second here: expect long answers to take a while.") }
             else { format!("Reads about {} and writes about {speed} tokens a second here.", prompt_tps.round()) };
         if let Some(r) = self.0.get_mut("reasons").and_then(|r| r.as_array_mut()) { r.push(Value::String(note)); }
-        self.0["measured"] = json!({"promptPerSecond": (prompt_tps * 10.0).round() / 10.0, "writePerSecond": (gen_tps * 10.0).round() / 10.0});
+        self.0["measured"] = json!({"warm": true, "promptPerSecond": (prompt_tps * 10.0).round() / 10.0, "writePerSecond": (gen_tps * 10.0).round() / 10.0});
     }
     pub fn note(&mut self, why: String) {
         if let Some(r) = self.0.get_mut("reasons").and_then(|r| r.as_array_mut()) { r.push(Value::String(why)); }
