@@ -1,27 +1,56 @@
 {
-  "_comment": "The models swper can install, best first, pinned by size and SHA-256. swper takes the first one this computer can run: mac_gb is the least memory for an Apple Silicon Mac (absent: not for Macs), vram_gb the least graphics memory for a PC with a GPU, and cpu marks the one for PCs without a big enough GPU. All are Qwen3.5-9B (Apache-2.0), quantized by bartowski, at a pinned commit. quick is the optional small model that answers on the first launch while the full one copies; null when the build has none.",
+  "_comment": "The models swper can install, best first, pinned by size and SHA-256. swper takes the first one this computer can run: mac_gb is the least memory for an Apple Silicon Mac, vram_gb the least graphics memory for a PC with a GPU, and cpu marks the ones for PCs without a big enough GPU (ram_gb: the least memory for that one). There is no floor: the last entry runs anywhere. Qwen3.5 (Apache-2.0), quantized by bartowski, at pinned commits. quick is the small model that answers on a new install while a bigger one copies or downloads; on a computer where it is itself the best fit, it is simply the model.",
   "models": [
     {
       "file": "Qwen_Qwen3.5-9B-Q8_0.gguf",
       "bytes": 9804541984,
       "sha256": "b58fe056b5435070240de259f3f981aa38fee96825bbd78c088d5fd90e46f2b5",
       "url": "https://huggingface.co/bartowski/Qwen_Qwen3.5-9B-GGUF/resolve/182be2fd6c7bc44887d88a91cb03ff009cc9f549/Qwen_Qwen3.5-9B-Q8_0.gguf",
-      "mac_gb": 32, "vram_gb": 16
+      "mac_gb": 32,
+      "vram_gb": 16
     },
     {
       "file": "Qwen_Qwen3.5-9B-Q6_K.gguf",
       "bytes": 7958818848,
       "sha256": "073a9275e65d9c8cd2819cf5f77b99fbaa6e87ba591da6bbaa86ec073a64bfef",
       "url": "https://huggingface.co/bartowski/Qwen_Qwen3.5-9B-GGUF/resolve/182be2fd6c7bc44887d88a91cb03ff009cc9f549/Qwen_Qwen3.5-9B-Q6_K.gguf",
-      "mac_gb": 16, "vram_gb": 12
+      "mac_gb": 16,
+      "vram_gb": 12
     },
     {
       "file": "Qwen_Qwen3.5-9B-Q4_K_M.gguf",
       "bytes": 6169341984,
       "sha256": "d784ce9eda1a5a7b51e8f705a9e6310844bf4f173654d115823c775fdea56d43",
       "url": "https://huggingface.co/bartowski/Qwen_Qwen3.5-9B-GGUF/resolve/182be2fd6c7bc44887d88a91cb03ff009cc9f549/Qwen_Qwen3.5-9B-Q4_K_M.gguf",
-      "vram_gb": 8, "cpu": true
+      "vram_gb": 8,
+      "cpu": true,
+      "ram_gb": 16
+    },
+    {
+      "file": "Qwen_Qwen3.5-4B-IQ4_XS.gguf",
+      "bytes": 2671339488,
+      "sha256": "628124c61a806897d3f28dcd416be6daff94f62f731eb900d4381875eac9e412",
+      "url": "https://huggingface.co/bartowski/Qwen_Qwen3.5-4B-GGUF/resolve/4168f45a16a1290d65a4ec0fa312ae917a4c15d6/Qwen_Qwen3.5-4B-IQ4_XS.gguf",
+      "mac_gb": 8,
+      "vram_gb": 4,
+      "cpu": true,
+      "ram_gb": 8
+    },
+    {
+      "file": "Qwen_Qwen3.5-2B-Q4_K_M.gguf",
+      "bytes": 1396198496,
+      "sha256": "57a1085840f497d764a7fc5d346922dbde961efb54cc792ea81d694fd846a1d8",
+      "url": "https://huggingface.co/bartowski/Qwen_Qwen3.5-2B-GGUF/resolve/7d26695454df6de5fbcce2e58681e62dae06ce43/Qwen_Qwen3.5-2B-Q4_K_M.gguf",
+      "mac_gb": 0,
+      "vram_gb": 0,
+      "cpu": true,
+      "ram_gb": 0
     }
   ],
-  "quick": null
+  "quick": {
+    "file": "Qwen_Qwen3.5-4B-IQ4_XS.gguf",
+    "bytes": 2671339488,
+    "sha256": "628124c61a806897d3f28dcd416be6daff94f62f731eb900d4381875eac9e412",
+    "url": "https://huggingface.co/bartowski/Qwen_Qwen3.5-4B-GGUF/resolve/4168f45a16a1290d65a4ec0fa312ae917a4c15d6/Qwen_Qwen3.5-4B-IQ4_XS.gguf"
+  }
 }

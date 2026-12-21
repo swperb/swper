@@ -61,9 +61,12 @@ pub fn vram_free_gb() -> Option<f64> {
 
 /// Tokens of context for this machine. On a Mac the model and its context share memory; on a
 /// PC with a GPU both live in graphics memory. Qwen3.5-9B's context costs about 1 GB per 32K.
+/// Below 16 GB the model is the 4B or 2B (models.json), with less context to leave room for
+/// the system: the 4B measured about 4.3 GB in use with 16K (2026-12-20).
 pub fn context_for(mac: bool, memory_gb: u64, vram_gb: u64) -> u32 {
     if mac || vram_gb < 8 {
-        if memory_gb >= 48 { 262_144 } else if memory_gb >= 24 { 131_072 } else { 32_768 }
+        if memory_gb >= 48 { 262_144 } else if memory_gb >= 24 { 131_072 } else if memory_gb >= 16 { 32_768 }
+        else if memory_gb >= 12 { 16_384 } else { 8_192 }
     } else if vram_gb >= 16 { 131_072 } else if vram_gb >= 12 { 65_536 } else { 32_768 }
 }
 
@@ -72,11 +75,9 @@ impl Hardware {
         let mut gb = ((memory_bytes() as f64) / 1_073_741_824.0).round() as u64;
         if let Some(f) = std::env::var("SWPER_TEST_MEMORY_GB").ok().and_then(|v| v.parse().ok()) { gb = f; }
         if cfg!(target_os = "macos") && cfg!(not(target_arch = "aarch64")) {
-            return Hardware { memory_gb: gb, vram_gb: 0, context: 0, problem: Some("swper needs a Mac with Apple Silicon (M1 or newer). This Mac has an Intel processor, so swper can't run on it.".into()) };
+            return Hardware { memory_gb: gb, vram_gb: 0, context: 0, problem: Some("swper doesn't work on this Mac yet: it needs a Mac with an Apple chip (most Macs from 2021 on). We're working on it.".into()) };
         }
-        if gb != 0 && gb < 16 {
-            return Hardware { memory_gb: gb, vram_gb: 0, context: 0, problem: Some(format!("swper needs a computer with at least 16 GB of memory. This one has {gb} GB, which isn't enough to run its model well.")) };
-        }
+        // No memory floor: a smaller computer gets a smaller model (installer::pick).
         let mut vram = vram_gb();
         if let Some(f) = std::env::var("SWPER_TEST_VRAM_GB").ok().and_then(|v| v.parse().ok()) { vram = f; }
         let mut ctx = context_for(cfg!(target_os = "macos"), gb, vram);

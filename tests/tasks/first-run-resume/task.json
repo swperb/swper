@@ -1,0 +1,1 @@
+{"kind": "chat", "fixture": "../../fixtures/personal-home", "today": "2027-03-08", "first_run": true, "prompt": "where did I save my resume?", "expect_all": ["Sam Rivera CV 2026"], "expect_tools": ["find_my_files"]}

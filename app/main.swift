@@ -10,6 +10,7 @@ import CryptoKit
 import EventKit
 import Network
 import PDFKit
+import QuickLookThumbnailing
 import Security
 import UniformTypeIdentifiers
 import UserNotifications
@@ -21,7 +22,22 @@ struct HardwareProfile {
     let memoryGB: Int
     let appleSilicon: Bool
     let contextSize: Int     // tokens; 0 when this Mac can't run swper
+    let tier: String         // which model fits: "full" (9B), "small" (4B) or "tiny" (2B)
     let problem: String?     // one plain sentence for the person, or nil
+
+    /// The model and context for a Mac with this much memory. There is no floor: every Apple
+    /// Silicon Mac gets the biggest model it can hold (INSTALL-DESIGN.md). Measured on the 4B
+    /// (2026-12-20): about 4.3 GB in use with 16K of context.
+    static func fit(memoryGB gb: Int) -> (tier: String, context: Int) {
+        switch gb {
+        case 48...: return ("full", 262144)   // 9B, ~13 GB
+        case 24...: return ("full", 131072)   // 9B, ~11.5 GB
+        case 16...: return ("full", 32768)    // 9B, ~8.5 GB
+        case 12...: return ("small", 16384)   // 4B, ~4.3 GB
+        case 8...:  return ("small", 8192)    // 4B, est. ~3.9 GB (not yet measured on an 8 GB Mac)
+        default:    return ("tiny", 8192)     // 2B, est. ~2 GB (not yet measured)
+        }
+    }
 
     static func detect() -> HardwareProfile {
         let env = ProcessInfo.processInfo.environment
@@ -36,24 +52,13 @@ struct HardwareProfile {
         if env["SWPER_TEST_INTEL"] != nil { isArm = false }
 
         if !isArm {
-            return HardwareProfile(memoryGB: gb, appleSilicon: false, contextSize: 0,
-                problem: "swper needs a Mac with Apple Silicon (M1 or newer). This Mac has an Intel processor, so swper can't run on it.")
+            // llama.cpp publishes no Intel Mac build yet, so there is no engine to run here.
+            return HardwareProfile(memoryGB: gb, appleSilicon: false, contextSize: 0, tier: "",
+                problem: "swper doesn't work on this Mac yet: it needs a Mac with an Apple chip (most Macs from 2021 on). We're working on it.")
         }
-        if gb < 16 {
-            return HardwareProfile(memoryGB: gb, appleSilicon: true, contextSize: 0,
-                problem: "swper needs a Mac with at least 16 GB of memory. This Mac has \(gb) GB, which isn't enough to run its model well.")
-        }
-        // Measured: Qwen3.5-9B Q6_K is about 8 GB, and context adds about 1 GB per 32K tokens
-        // (only some of its layers keep a growing cache). Keep model + context well inside what
-        // macOS and the person's other apps leave free.
-        var ctx: Int
-        switch gb {
-        case 48...: ctx = 262144   // ~13 GB
-        case 24...: ctx = 131072   // ~11.5 GB
-        default:    ctx = 32768    // 16 GB Macs: ~8.5 GB
-        }
+        var (tier, ctx) = fit(memoryGB: gb)
         if let o = env["SWPER_CTX"].flatMap(Int.init), o >= 2048 { ctx = o }
-        return HardwareProfile(memoryGB: gb, appleSilicon: true, contextSize: ctx, problem: nil)
+        return HardwareProfile(memoryGB: gb, appleSilicon: true, contextSize: ctx, tier: tier, problem: nil)
     }
 }
 
@@ -286,7 +291,7 @@ final class HashingDownload: NSObject, URLSessionDataDelegate {
 }
 
 final class ModelInstaller {
-    struct Expected { let file: String; let bytes: Int64; let sha256: String }
+    struct Expected { let file: String; let bytes: Int64; let sha256: String; var url: URL? = nil }
 
     // What the page shows while it waits; read with snapshot().
     private let lock = NSLock()
@@ -298,22 +303,30 @@ final class ModelInstaller {
     private var upMessage = ""
     private var upProgress = 0.0
     private(set) var fullPath: String?
+    private(set) var quickDownload = false   // the small model is being fetched before the first answer
 
+    /// A pinned model from Info.plist: file, size, SHA-256, and where to download it when no disk
+    /// image carries it (only https). SwperModel is the 9B, SwperQuickModel the 4B, SwperTinyModel the 2B.
     static func expected(_ prefix: String) -> Expected? {
         let info = Bundle.main.infoDictionary ?? [:]
         guard let f = info[prefix + "File"] as? String, let h = info[prefix + "SHA256"] as? String,
               let b = (info[prefix + "Bytes"] as? String).flatMap(Int64.init) else { return nil }
-        return Expected(file: f, bytes: b, sha256: h.lowercased())
+        let s = (prefix == "SwperModel" ? ProcessInfo.processInfo.environment["SWPER_MODEL_URL"] : nil) ?? info[prefix + "URL"] as? String ?? ""
+        let url = URL(string: s).flatMap { $0.scheme == "https" ? $0 : nil }
+        return Expected(file: f, bytes: b, sha256: h.lowercased(), url: url)
     }
-    let expected = ModelInstaller.expected("SwperModel")
-    /// Where to download the full model when no disk image carries it (a small download of the
-    /// app alone). Pinned to one file whose size and SHA-256 are in Info.plist. Only https.
-    static let modelURL: URL? = {
-        let s = ProcessInfo.processInfo.environment["SWPER_MODEL_URL"] ?? Bundle.main.infoDictionary?["SwperModelURL"] as? String ?? ""
-        guard let u = URL(string: s), u.scheme == "https" else { return nil }
-        return u
-    }()
-    let quick = ModelInstaller.expected("SwperQuickModel")
+    /// The model this Mac keeps: the 9B on 16 GB or more, the 4B on 8-15 GB, the 2B below that.
+    /// The quick model answers first only when a bigger one is on its way.
+    let expected: Expected?
+    let quick: Expected?
+    init(tier: String = HardwareProfile.detect().tier) {
+        let full = ModelInstaller.expected("SwperModel"), small = ModelInstaller.expected("SwperQuickModel")
+        switch tier {
+        case "small": expected = small ?? full; quick = nil
+        case "tiny": expected = ModelInstaller.expected("SwperTinyModel") ?? small ?? full; quick = nil
+        default: expected = full; quick = small
+        }
+    }
 
     // SWPER_MODELS_DIR is for testing a true first launch without touching the real folder.
     static let modelsDir = ProcessInfo.processInfo.environment["SWPER_MODELS_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
@@ -327,8 +340,14 @@ final class ModelInstaller {
     }
     func snapshot() -> [String: Any] {
         lock.lock(); defer { lock.unlock() }
-        return ["phase": phase, "message": message, "progress": progress,
-                "upgrade": ["phase": upPhase, "message": upMessage, "progress": upProgress]]
+        // A message may carry technical detail after "|": the page shows it only under Details.
+        let split = { (m: String) -> (String, String) in
+            guard let i = m.firstIndex(of: "|") else { return (m, "") }
+            return (String(m[..<i]), String(m[m.index(after: i)...]))
+        }
+        let (msg, detail) = split(message), (upMsg, _) = split(upMessage)
+        return ["phase": phase, "message": msg, "detail": detail, "progress": progress, "quickFirst": quickDownload,
+                "upgrade": ["phase": upPhase, "message": upMsg, "progress": upProgress]]
     }
     func setFull(_ p: String) { lock.lock(); fullPath = p; lock.unlock() }
 
@@ -374,18 +393,29 @@ final class ModelInstaller {
     func prepareQuick() -> String? {
         guard let q = quick else { return nil }
         if let p = installed(q) { return p }
-        guard let source = findSource(q) else { return nil }
-        return copy(from: source, q, background: false)
+        if let source = findSource(q) { return copy(from: source, q, background: false) }
+        // The release download carries no model: fetch the small one first (a third of the size),
+        // so the first answer comes minutes sooner, then the full one behind it.
+        guard let url = q.url, expected.flatMap({ findSource($0) }) == nil else { return nil }
+        lock.lock(); quickDownload = true; lock.unlock()
+        defer { lock.lock(); quickDownload = false; lock.unlock() }
+        while true {
+            switch download(url, q, background: false) {
+            case .done(let path): return path
+            case .failed: return nil   // prepare() tries the full model instead
+            case .retry: Thread.sleep(forTimeInterval: 5)
+            }
+        }
     }
 
     /// Blocks until the full model is ready (copying it if needed). Returns its path, or nil after
     /// set("failed", ...). With background: true, progress goes to the "upgrade" fields.
     func prepare(background: Bool = false) -> String? {
         if let p = readyModel() { return p }
-        guard let e = expected else { set("failed", "No model file found in the app.", background: background); return nil }
+        guard let e = expected else { set("failed", "This copy of swper is incomplete. Please download it again.|No model is pinned in Info.plist.", background: background); return nil }
         while true {
             guard let source = findSource(e) else {
-                if let url = ModelInstaller.modelURL {
+                if let url = e.url {
                     switch download(url, e, background: background) {
                     case .done(let path): return path
                     case .failed: return nil
@@ -411,7 +441,7 @@ final class ModelInstaller {
     func download(_ url: URL, _ e: Expected, background: Bool) -> DownloadResult {
         let fm = FileManager.default
         do { try fm.createDirectory(at: ModelInstaller.modelsDir, withIntermediateDirectories: true) } catch {
-            set("failed", "swper could not make its models folder: \(error.localizedDescription)", background: background); return .failed
+            set("failed", "swper couldn't save its files on this Mac. Restarting the Mac and opening swper again usually fixes this.|Could not create \(ModelInstaller.modelsDir.path): \(error.localizedDescription)", background: background); return .failed
         }
         if !hasSpace(e, background: background) { return .failed }
         let dest = ModelInstaller.modelsDir.appendingPathComponent(e.file)
@@ -421,7 +451,7 @@ final class ModelInstaller {
             let r = try HashingDownload.run(url, to: part) { n in self.set("downloading", "", progress: Double(n) / Double(e.bytes), background: background) }
             guard r.bytes == e.bytes, r.sha256 == e.sha256 else {
                 try? fm.removeItem(at: part)
-                set("failed", "The downloaded model didn't match what this version of swper expects (its checksum is wrong), so swper deleted it. Open swper again to try once more.", background: background)
+                set("failed", "Part of the download arrived damaged, so swper threw it away. Open swper again to try once more.|\(e.file): got \(r.bytes) bytes, SHA-256 \(r.sha256); expected \(e.bytes) bytes, \(e.sha256)", background: background)
                 return .failed
             }
             removeOthers(keeping: [part.lastPathComponent])
@@ -430,8 +460,7 @@ final class ModelInstaller {
             try e.sha256.write(to: dest.appendingPathExtension("sha256"), atomically: true, encoding: .utf8)
             return .done(dest.path)
         } catch {
-            let gb = String(format: "%.1f", Double(e.bytes) / 1e9)
-            set("waiting", "swper needs to download its AI model once (\(gb) GB). It carries on by itself when this Mac is online. (\(error.localizedDescription))", background: background)
+            set("waiting", "swper needs the internet once to finish getting ready. It carries on by itself when this Mac is back online.|\(e.file): \(error.localizedDescription)", background: background)
             return .retry
         }
     }
@@ -441,7 +470,7 @@ final class ModelInstaller {
             .volumeAvailableCapacityForImportantUsage ?? Int64.max
         if free >= e.bytes + 1_000_000_000 { return true }
         let need = Int((Double(e.bytes + 1_000_000_000) / 1e9).rounded(.up))
-        set("failed", "swper needs about \(need) GB of free disk space to finish setting up. Free some space, then open swper again.", background: background)
+        set("failed", "This Mac is almost out of space. Free about \(need) GB (emptying the Trash often does it), then open swper again.", background: background)
         return false
     }
 
@@ -486,7 +515,7 @@ final class ModelInstaller {
             let digest = hash.finalize().map { String(format: "%02x", $0) }.joined()
             guard done == e.bytes, digest == e.sha256 else {
                 try? fm.removeItem(at: part)
-                set("failed", "The model file on the disk image is damaged (its checksum does not match). Please download swper again.", background: background)
+                set("failed", "swper's disk image is damaged. Please download swper again.|\(source.path): SHA-256 \(digest), expected \(e.sha256)", background: background)
                 return nil
             }
             // Remove models left by older versions; only swper puts files here. The small model
@@ -499,7 +528,7 @@ final class ModelInstaller {
         } catch {
             try? FileManager.default.removeItem(at: ModelInstaller.modelsDir.appendingPathComponent("." + e.file + ".partial"))
             if FileManager.default.fileExists(atPath: source.path) {   // otherwise prepare() waits for the disk image again
-                set("failed", "swper could not copy its model: \(error.localizedDescription)", background: background)
+                set("failed", "swper couldn't finish getting ready. Opening it again usually fixes this.|Copying \(e.file): \(error.localizedDescription)", background: background)
             }
             return nil
         }
@@ -1172,6 +1201,28 @@ final class PersonalData {
         return top.map { ["path": display($0.0), "modified": iso.string(from: $0.1), "bytes": $0.2, "folder": $0.3] }
     }
 
+    /// A file a search showed, for the result card: Show in Finder, Open, or a small picture of it.
+    /// Only files find_my_files returned, like readFound. Opening hands the file to its own app.
+    func foundFile(_ path: String, action: String, done: @escaping (Result<Any, Error>) -> Void) {
+        let p = expand(path)
+        lock.lock(); let ok = foundPaths.contains(p); lock.unlock()
+        guard ok, FileManager.default.fileExists(atPath: p) else { return done(.failure(ToolError("That file isn't there anymore."))) }
+        let url = URL(fileURLWithPath: p)
+        switch action {
+        case "reveal": DispatchQueue.main.async { NSWorkspace.shared.activateFileViewerSelecting([url]); done(.success(true)) }
+        case "open": DispatchQueue.main.async { done(.success(NSWorkspace.shared.open(url))) }
+        case "thumb":
+            // Quick Look's own preview (a photo, a PDF's first page), else the file's icon.
+            let req = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: 160, height: 160), scale: 2, representationTypes: .all)
+            QLThumbnailGenerator.shared.generateBestRepresentation(for: req) { rep, _ in
+                let image = rep?.nsImage ?? NSWorkspace.shared.icon(forFile: p)
+                guard let tiff = image.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return done(.success("")) }
+                done(.success("data:image/png;base64," + png.base64EncodedString()))
+            }
+        default: done(.failure(ToolError("unknown action \(action)")))
+        }
+    }
+
     func readFound(_ path: String) throws -> String {
         let p = expand(path)
         lock.lock(); let ok = foundPaths.contains(p); lock.unlock()
@@ -1807,7 +1858,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         updater.start()
         // Everything slow happens after the window is up; the page shows the progress.
         DispatchQueue.global(qos: .userInitiated).async {
-            if let problem = self.server.hardware.problem { self.installer.set("failed", problem); return }
+            // Not a failure: this Mac can't run swper yet. The page says so calmly, with no report button.
+            if let problem = self.server.hardware.problem { self.installer.set("unsupported", problem); return }
             // First launch: answer with the small model right away, copy the full one behind it.
             if self.installer.readyModel() == nil, let quick = self.installer.prepareQuick() {
                 do {
@@ -1816,7 +1868,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     try self.server.start(model: quick, ctx: 32768)
                     self.quickMode = true
                     self.installer.set("ready")
-                } catch { self.installer.set("failed", error.localizedDescription); return }
+                } catch { self.installer.set("failed", "swper couldn't start. Opening it again usually fixes this.|\(error.localizedDescription)"); return }
                 _ = self.server.waitHealthy(timeout: 120)   // don't slow the first answer with a big copy
                 if let full = self.installer.prepare(background: true) {
                     self.installer.setFull(full)
@@ -1829,7 +1881,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             guard let model = self.installer.prepare() else { return }
             self.installer.removeQuick()   // left over if swper quit before switching last time
             do { try self.server.start(model: model); self.installer.set("ready") }
-            catch { self.installer.set("failed", error.localizedDescription) }
+            catch { self.installer.set("failed", "swper couldn't start. Opening it again usually fixes this.|\(error.localizedDescription)") }
         }
     }
 
@@ -1863,6 +1915,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             "memoryGB": server.hardware.memoryGB, "context": server.contextSize,
             "model": server.modelPath.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent } ?? "",
             "quick": quickMode,
+            "tier": server.hardware.tier,
             "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev",
             "os": ProcessInfo.processInfo.operatingSystemVersionString,
             "canReport": AppDelegate.issuesURL != nil,
@@ -2010,6 +2063,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             DispatchQueue.global(qos: .userInitiated).async {
                 do { reply(.success(try self.switchToFull())) } catch { reply(.failure(error)) }
             }
+        case "foundFile":
+            personal.foundFile(a["path"] as? String ?? "", action: a["action"] as? String ?? "") { reply($0) }
         case "calendar":
             personal.calendar(from: a["from"] as? String ?? "", to: a["to"] as? String ?? "", query: a["query"] as? String ?? "") { reply($0) }
         case "pickFolder":

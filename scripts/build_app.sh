@@ -5,7 +5,8 @@
 # that was 35-40 s with no window. The app copies the model on first launch, checking
 # the SHA-256 recorded here.
 #   scripts/build_app.sh path/to/model.gguf path/to/llama-bin-dir [path/to/quick-model.gguf]
-# The optional quick model (Qwen3.5-4B) answers on the first launch while the full model copies.
+# The optional quick model (Qwen3.5-4B) goes on the disk image, so the first launch needs no download.
+# Without it, swper downloads the 4B first (pinned below), answers with it, and gets the 9B behind it.
 set -euo pipefail
 cd "${0:A:h}/.."
 MODEL=${1:?model .gguf path}
@@ -60,15 +61,31 @@ MODEL_FILE=${MODEL:t}
 MODEL_BYTES=$(stat -f %z "$MODEL")
 MODEL_SHA=${SWPER_MODEL_SHA256:-$(openssl dgst -sha256 -r "$MODEL" | cut -d' ' -f1)}
 echo "$MODEL_FILE  $MODEL_BYTES bytes  sha256 $MODEL_SHA"
-QUICK_PLIST=""
+# The smaller models, pinned by size and SHA-256 (bartowski's quantizations at fixed commits):
+#   the 4B answers first on a new install while the 9B arrives, and is the model on 8-15 GB Macs;
+#   the 2B is the model on Macs with less than 8 GB. A disk image may carry the 4B (QUICK); the
+#   release download carries neither and fetches the one it needs, checked, on first launch.
+QUICK_FILE=Qwen_Qwen3.5-4B-IQ4_XS.gguf QUICK_BYTES=2671339488
+QUICK_SHA=628124c61a806897d3f28dcd416be6daff94f62f731eb900d4381875eac9e412
+QUICK_URL=https://huggingface.co/bartowski/Qwen_Qwen3.5-4B-GGUF/resolve/4168f45a16a1290d65a4ec0fa312ae917a4c15d6/Qwen_Qwen3.5-4B-IQ4_XS.gguf
+TINY_FILE=Qwen_Qwen3.5-2B-Q4_K_M.gguf TINY_BYTES=1396198496
+TINY_SHA=57a1085840f497d764a7fc5d346922dbde961efb54cc792ea81d694fd846a1d8
+TINY_URL=https://huggingface.co/bartowski/Qwen_Qwen3.5-2B-GGUF/resolve/7d26695454df6de5fbcce2e58681e62dae06ce43/Qwen_Qwen3.5-2B-Q4_K_M.gguf
 if [[ -n $QUICK ]]; then
   [[ -n ${SWPER_SKIP_MODEL_COPY:-} ]] || cp -c "$QUICK" "$MODELDIR/" 2>/dev/null || cp "$QUICK" "$MODELDIR/"
+  QUICK_FILE=${QUICK:t}; QUICK_BYTES=$(stat -f %z "$QUICK")
   QUICK_SHA=$(openssl dgst -sha256 -r "$QUICK" | cut -d' ' -f1)
-  echo "quick: ${QUICK:t}  $(stat -f %z "$QUICK") bytes  sha256 $QUICK_SHA"
-  QUICK_PLIST="  <key>SwperQuickModelFile</key><string>${QUICK:t}</string>
-  <key>SwperQuickModelBytes</key><string>$(stat -f %z "$QUICK")</string>
-  <key>SwperQuickModelSHA256</key><string>$QUICK_SHA</string>"
+  [[ $QUICK_SHA == 628124c61a806897d3f28dcd416be6daff94f62f731eb900d4381875eac9e412 ]] || QUICK_URL=""   # another file: no download address
 fi
+echo "quick: $QUICK_FILE  $QUICK_BYTES bytes  sha256 $QUICK_SHA${QUICK:+ (on the disk image)}"
+QUICK_PLIST="  <key>SwperQuickModelFile</key><string>$QUICK_FILE</string>
+  <key>SwperQuickModelBytes</key><string>$QUICK_BYTES</string>
+  <key>SwperQuickModelSHA256</key><string>$QUICK_SHA</string>
+${QUICK_URL:+  <key>SwperQuickModelURL</key><string>$QUICK_URL</string>}
+  <key>SwperTinyModelFile</key><string>$TINY_FILE</string>
+  <key>SwperTinyModelBytes</key><string>$TINY_BYTES</string>
+  <key>SwperTinyModelSHA256</key><string>$TINY_SHA</string>
+  <key>SwperTinyModelURL</key><string>$TINY_URL</string>"
 
 # Optional extras, from the environment:
 #   SWPER_GOOGLE_CLIENT_ID / SWPER_GOOGLE_CLIENT_SECRET  a Google OAuth "Desktop app" client, for Connect Gmail

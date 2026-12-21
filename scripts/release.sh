@@ -5,7 +5,8 @@
 # 2. checks it for private data               (scripts/privacy_scan.sh, with your username)
 # 3. signs it with your Developer ID, notarizes and staples it   (scripts/sign_and_notarize.sh)
 # 4. zips the app for updates and writes the signed feed, update.json   (scripts/update_key.swift)
-# 5. makes the disk image (the app alone; the model downloads on first launch), signs,
+# 5. makes the disk image (the app alone: on first launch it downloads the 4B, answers with it,
+#    and gets the model that fits the Mac behind it, each checked by SHA-256), signs,
 #    notarizes and staples it too
 # 6. checks everything again, as a user's Mac would
 # 7. with --publish only: creates the GitHub release vVERSION with the disk image, zip and feed.

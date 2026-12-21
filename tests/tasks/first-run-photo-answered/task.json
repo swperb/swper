@@ -1,0 +1,1 @@
+{"kind": "chat", "fixture": "../../fixtures/personal-home", "today": "2027-03-08", "first_run": true, "prompt": "find my photo: the dog at the beach, summer 2019", "expect_all": ["beach day with Biscuit"], "expect_tools": ["find_my_files"]}

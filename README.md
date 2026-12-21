@@ -6,8 +6,16 @@ swper is an AI assistant that runs entirely on your computer. What you ask, and 
 to answer, never leaves the machine. There's no subscription and no usage limit, and once it's
 set up it works with the internet off.
 
-**[Download swper](../../releases/latest)**: Mac (Apple Silicon, 16 GB of memory or more),
-signed and notarized. Windows and Linux are previews.
+**[Download swper](../../releases/latest)**: Mac with an Apple chip, signed and notarized.
+Windows and Linux are previews.
+
+| | Mac | What you get |
+|---|---|---|
+| **Minimum** | Any Mac with an Apple chip (M1 or newer), even 8 GB | A lighter version: fine for finding files, short questions and writing; simpler, slower answers |
+| **Recommended** | 16 GB of memory or more | The full swper: better answers, longer documents, code |
+
+swper never refuses a Mac that can run it. It picks the version that fits, and tells you once
+if it's the lighter one.
 
 ### Installing
 
@@ -37,8 +45,8 @@ project, every edit shows with an Undo button, and it asks before running a comm
 ## Your privacy, in plain words
 
 - **Nothing you type or open is sent anywhere.** The AI model runs on your computer.
-- **It goes online for three things only:** downloading the model once on first launch (6–10 GB,
-  checked against a fingerprint), checking for updates (you can turn that off), and Gmail, if you
+- **It goes online for three things only:** downloading the model once on first launch (1.4–10 GB
+  depending on the Mac, checked against a fingerprint), checking for updates (you can turn that off), and Gmail, if you
   choose to connect it.
 - **No account, no tracking, no telemetry.**
 - **The model keeps its normal safety training.** Nothing is stripped out.
@@ -83,7 +91,8 @@ shared web page whose agent loop (`web/agent.js`) is the same one the evals run.
 
 ## Known limits
 
-- Mac: Apple Silicon with 16 GB or more. The Windows and Linux builds are previews, not yet code-signed
+- Mac: Apple Silicon. Below 16 GB it runs a smaller model (4B, or 2B under 8 GB): it works,
+  but answers are simpler. Intel Macs can't run it yet. The Windows and Linux builds are previews, not yet code-signed
   (see [Installing](#installing) for the one-time Windows warning).
 - It's a 9B model: strong on everyday tasks and focused code changes, and it can still be
   wrong. It shows its work, so check it.

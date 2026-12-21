@@ -370,5 +370,43 @@ const results = e => e.filter(x => x.type === 'tool').map(x => x.result);
     assert.strictEqual(nudges(ag).length, 0, 'no tests were run: no reminder');
   }
 
+  {
+    // First run: a request with nothing to search for gets one short question back; a request
+    // that names something goes straight to the search.
+    const { vagueFind } = require('../web/agent.js');
+    const { PERSONAL_CUE } = require('../web/agent.js');
+    for (const t of ['how much is my rent? it should be in my lease', "where's my lease?", 'when does my car insurance renew?', 'find my passport scan'])
+      assert.ok(PERSONAL_CUE.test(t), 'personal: ' + t);
+    for (const t of ['how much is a lease usually?', 'explain how insurance works', 'how many ounces in a cup'])
+      assert.ok(!PERSONAL_CUE.test(t), 'not personal: ' + t);
+    for (const t of ['find my photo', 'Where is my file?', 'find a document I lost', "can't find my pdf", 'show me my pictures'])
+      assert.ok(vagueFind(t), 'vague: ' + t);
+    assert.ok(/when|what was in it/.test(vagueFind('find my photo')), 'a photo question asks when or what was in it');
+    for (const t of ['find my lease', 'find my photo of the dog', "where's the spreadsheet my boss sent", 'What is a pdf?', 'find my tax pdf',
+                     'Write a note to my neighbor', 'find my car insurance policy document'])
+      assert.ok(!vagueFind(t), 'specific: ' + t);
+  }
+
+  {
+    // First-run guidance is in the prompt only for a first chat, and only once the file tools are on.
+    const personal = nodePersonal(fixture, '2027-03-08');
+    fakeModel(['ok']);
+    const a = new Agent({ baseUrl: 'http://x', personal, firstRun: true, today: '2027-03-08' });
+    assert.ok(!/one or two short sentences/.test(a.messages[0].content), 'not before the person asks about their things');
+    await a.send('where is my lease?');
+    assert.ok(/one or two short sentences/.test(a.messages[0].content), 'first run: short answers that name the file');
+    fakeModel(['ok']);
+    const b = new Agent({ baseUrl: 'http://x', personal, today: '2027-03-08' });
+    await b.send('where is my lease?');
+    assert.ok(!/one or two short sentences/.test(b.messages[0].content), 'later chats: no extra instruction');
+    // find_my_files hands the app the files it found, for the result cards.
+    const events = [];
+    fakeModel([[['find_my_files', { query: 'budget' }]], 'Found it.']);
+    const c = new Agent({ baseUrl: 'http://x', personal, today: '2027-03-08', onEvent: e => events.push(e) });
+    await c.send('where is my budget spreadsheet?');
+    const t = events.find(e => e.type === 'tool' && e.name === 'find_my_files');
+    assert.ok(t && t.files && t.files.some(f => /Household Budget 2019/.test(f.path)) && t.files.every(f => f.path && f.modified), 'found files reach the app');
+  }
+
   console.log('agent_unit: all checks passed');
 })().catch(e => { console.error(e); process.exit(1); });
