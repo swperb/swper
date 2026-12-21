@@ -22,6 +22,7 @@ mod personal;
 mod server;
 mod tools;
 mod updater;
+mod remote;
 mod wifi;
 
 use serde_json::{json, Value};
@@ -262,6 +263,9 @@ async fn swper(app: AppHandle, host: State<'_, Host>, op: String, args: Option<V
             Ok(json!({"name": name})) }
         "pairDecline" => { wifi::decline(); Ok(json!(true)) }
         "forgetPaired" => { wifi::forget_all(); *peers::PEERS.helper.lock().unwrap() = None; Ok(json!(true)) }
+        // ---- your phone as a remote (remote.rs): the page is the source of truth ----
+        "remoteState" => { remote::MAILBOX.put_state(a); Ok(json!({"seen": remote::MAILBOX.seen_recently()})) }
+        "remoteTake" => Ok(json!({"actions": remote::MAILBOX.take(), "seen": remote::MAILBOX.seen_recently()})),
         "setSharing" => { peers::set_sharing(a.get("on").and_then(|v| v.as_bool()).unwrap_or(true)); Ok(json!(true)) }
         "restartModel" => {
             let app2 = app.clone();

@@ -43,7 +43,7 @@ fn cli() -> Option<PathBuf> {
 
 /// A machine on the person's tailnet.
 #[derive(Clone, Debug)]
-pub struct Machine { pub name: String, pub ips: Vec<IpAddr>, pub online: bool, pub user: i64 }
+pub struct Machine { pub name: String, pub ips: Vec<IpAddr>, pub online: bool, pub user: i64, pub dns: String, pub os: String }
 
 #[derive(Clone, Debug, Default)]
 pub struct Tailnet { pub me: Option<Machine>, pub peers: Vec<Machine> }
@@ -56,6 +56,8 @@ impl Tailnet {
             ips: p["TailscaleIPs"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()?.parse().ok()).collect()).unwrap_or_default(),
             online: p["Online"].as_bool().unwrap_or(false),
             user: p["UserID"].as_i64().unwrap_or(-1),
+            dns: p["DNSName"].as_str().unwrap_or("").trim_end_matches('.').to_ascii_lowercase(),
+            os: p["OS"].as_str().unwrap_or("").to_string(),
         };
         let me = v.get("Self").filter(|s| s.is_object()).map(m);
         let peers = v["Peer"].as_object().map(|o| o.values().map(m).collect()).unwrap_or_default();
@@ -67,10 +69,27 @@ impl Tailnet {
         let Some(me) = &self.me else { return vec![] };
         self.peers.iter().filter(|p| p.online && p.user == me.user && p.user >= 0).collect()
     }
-    /// True if this address is one of the owner's own machines.
-    pub fn owns(&self, ip: IpAddr) -> bool {
-        let Some(me) = &self.me else { return false };
-        self.peers.iter().any(|p| p.user == me.user && p.user >= 0 && p.ips.contains(&ip))
+    /// The owner's own device at this address (a computer, or their phone). A device someone else
+    /// shared into the tailnet has another owner: None.
+    pub fn own_device(&self, ip: IpAddr) -> Option<&Machine> {
+        let me = self.me.as_ref()?;
+        self.peers.iter().find(|p| p.user == me.user && p.user >= 0 && p.ips.contains(&ip))
+    }
+    /// What this machine is called on the tailnet: its MagicDNS names and its addresses (for the
+    /// phone remote's Host check, remote.rs).
+    pub fn my_names(&self) -> Vec<String> {
+        let Some(me) = &self.me else { return vec![] };
+        let mut n: Vec<String> = me.ips.iter().map(|i| i.to_string()).collect();
+        if !me.dns.is_empty() { n.push(me.dns.clone()); n.push(me.dns.split('.').next().unwrap_or("").to_string()); }
+        if !me.name.is_empty() { n.push(me.name.to_ascii_lowercase()); }
+        n.retain(|x| !x.is_empty());
+        n
+    }
+    /// The address the owner's phone opens for the remote: the MagicDNS name, else the address.
+    pub fn remote_url(&self) -> Option<String> {
+        let me = self.me.as_ref()?;
+        let host = if !me.dns.is_empty() { me.dns.clone() } else { self.my_v4()?.to_string() };
+        Some(format!("http://{host}:{PORT}/remote"))
     }
     pub fn my_v4(&self) -> Option<IpAddr> { self.me.as_ref()?.ips.iter().copied().find(|i| i.is_ipv4()) }
 }
@@ -175,6 +194,8 @@ pub fn status() -> Value {
         "sharing": sharing_on(),
         "serving": PEERS.serving.lock().unwrap().is_some(),
         "helping": PEERS.answering.load(std::sync::atomic::Ordering::Relaxed),
+        // The phone remote (remote.rs): the page the owner's phone opens, while the listener is up.
+        "remote": if PEERS.serving.lock().unwrap().is_some() { json!(net.remote_url()) } else { Value::Null },
     })
 }
 
@@ -209,6 +230,12 @@ fn read_request<R: Read>(r: &mut BufReader<R>) -> Option<Request> {
 }
 
 const CORS: &str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n";
+
+/// A reply from the phone remote: its own headers, never CORS (remote.rs).
+fn reply_remote<W: Write>(s: &mut W, a: &crate::remote::Answer) {
+    let _ = write!(s, "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{}Connection: close\r\n\r\n", a.status, a.ctype, a.body.len(), crate::remote::HEADERS);
+    let _ = s.write_all(&a.body);
+}
 
 fn reply<W: Write>(s: &mut W, status: &str, ctype: &str, body: &[u8]) {
     let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\n{CORS}Connection: close\r\n\r\n", body.len());
@@ -262,7 +289,7 @@ pub fn hello(app: &AppHandle) -> Value {
         "name": tailnet().me.map(|m| m.name).unwrap_or_default(),
         "model": model, "context": context,
         "writePerSecond": machine["measured"]["writePerSecond"],
-        "ready": running && !quick,
+        "ready": running && !quick && sharing_on(),
         "busy": gpu_busy(),
     })
 }
@@ -281,13 +308,29 @@ fn gpu_busy() -> bool {
 
 fn serve_one(app: &AppHandle, mut s: TcpStream, from: IpAddr) {
     let _ = s.set_read_timeout(Some(Duration::from_secs(30)));
-    if !tailnet().owns(from) { reply(&mut s, "403 Forbidden", "text/plain", b"not one of this owner's computers"); return; }
-    serve_request(app, &mut s);
+    let net = tailnet();
+    let Some(device) = net.own_device(from).cloned() else { reply(&mut s, "403 Forbidden", "text/plain", b"not one of this owner's devices"); return };
+    let Some(req) = read_request(&mut BufReader::new(&mut s)) else { return };
+    // The owner's phone (remote.rs). Only here, over Tailscale: never over the Wi-Fi channel.
+    if req.path == "/remote" || req.path.starts_with("/remote/") || req.path.starts_with("/remote?") {
+        let from = crate::remote::device_label(&device.os, &device.name);
+        let header = |k: &str| req.header(k).map(|v| v.to_string());
+        let a = crate::remote::route(&crate::remote::MAILBOX, &req.method, &req.path, &header, &req.body, &net.my_names(), &from);
+        let acted = req.method == "POST" && a.status.starts_with("200");
+        reply_remote(&mut s, &a);
+        if acted { crate::remote::nudge(app); }
+        return;
+    }
+    answer(app, &mut s, req);
 }
 
 /// One request from a computer already known to be the owner's (Tailscale) or paired (Wi-Fi).
 pub fn serve_request<S: Read + Write>(app: &AppHandle, s: &mut S) {
     let Some(req) = read_request(&mut BufReader::new(&mut *s)) else { return };
+    answer(app, s, req);
+}
+
+fn answer<S: Read + Write>(app: &AppHandle, s: &mut S, req: Request) {
     let s = &mut *s;
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/swper/hello") => reply(s, "200 OK", "application/json", hello(app).to_string().as_bytes()),
@@ -305,12 +348,13 @@ pub fn serve_request<S: Read + Write>(app: &AppHandle, s: &mut S) {
     }
 }
 
-/// Listens on this machine's Tailscale address while sharing is on. Comes and goes with
-/// Tailscale: checked every 30 s.
+/// Listens on this machine's Tailscale address, for the owner's own devices: their other
+/// computers (the model's doors, only while sharing is on) and their phone (remote.rs). Comes and
+/// goes with Tailscale: checked every 30 s.
 pub fn share(app: AppHandle) {
     loop {
         let net = tailnet();
-        if let (true, Some(ip)) = (sharing_on(), net.my_v4()) {
+        if let Some(ip) = net.my_v4() {
             if let Ok(l) = TcpListener::bind(SocketAddr::new(ip, PORT)) {
                 *PEERS.serving.lock().unwrap() = Some(SocketAddr::new(ip, PORT));
                 let _ = l.set_nonblocking(true);
@@ -323,7 +367,7 @@ pub fn share(app: AppHandle) {
                     }
                     if checked.elapsed() > Duration::from_secs(30) {
                         checked = Instant::now();
-                        if !sharing_on() || tailnet().my_v4() != Some(ip) { break; }
+                        if tailnet().my_v4() != Some(ip) { break; }
                     }
                 }
                 *PEERS.serving.lock().unwrap() = None;
@@ -362,6 +406,7 @@ pub fn look_pass(app: &AppHandle) {
     let mut best: Option<Helper> = None;
     let mut on_tailnet = std::collections::HashSet::new();
     for p in net.own_peers() {
+        if matches!(p.os.to_ascii_lowercase().as_str(), "ios" | "android") { continue; }   // a phone is a remote, not a helper
         let Some(ip) = p.ips.iter().copied().find(|i| i.is_ipv4()) else { continue };
         let addr = SocketAddr::new(ip, PORT);
         let Some(h) = ask_hello(addr) else { continue };
@@ -432,17 +477,29 @@ mod tests {
     #[test]
     fn only_the_owners_own_machines() {
         let v = json!({"BackendState": "Running",
-            "Self": {"HostName": "my-mac", "TailscaleIPs": ["100.64.0.10"], "Online": true, "UserID": 7},
+            "Self": {"HostName": "My-Mac", "DNSName": "my-mac.tail1234.ts.net.", "TailscaleIPs": ["100.64.0.10"], "Online": true, "UserID": 7},
             "Peer": {
                 "a": {"HostName": "BIGRIG", "TailscaleIPs": ["100.64.0.20", "fd7a:115c:a1e0::1"], "Online": true, "UserID": 7},
                 "b": {"HostName": "friends-pc", "TailscaleIPs": ["100.1.2.3"], "Online": true, "UserID": 9},
-                "c": {"HostName": "old-box", "TailscaleIPs": ["100.4.5.6"], "Online": false, "UserID": 7}}});
+                "c": {"HostName": "old-box", "TailscaleIPs": ["100.4.5.6"], "Online": false, "UserID": 7},
+                "d": {"HostName": "steves-iphone", "OS": "iOS", "TailscaleIPs": ["100.64.0.30"], "Online": true, "UserID": 7},
+                "e": {"HostName": "friends-iphone", "OS": "iOS", "TailscaleIPs": ["100.9.9.9"], "Online": true, "UserID": 9}}});
         let n = Tailnet::parse(&v);
         let own: Vec<_> = n.own_peers().iter().map(|p| p.name.clone()).collect();
-        assert_eq!(own, vec!["BIGRIG"]);
-        assert!(n.owns("100.64.0.20".parse().unwrap()));
-        assert!(!n.owns("100.1.2.3".parse().unwrap()), "a machine someone shared in is not the owner's");
-        assert!(!n.owns("192.168.1.20".parse().unwrap()), "the plain Wi-Fi is not the tailnet");
+        let mut own = own; own.sort();
+        assert_eq!(own, vec!["BIGRIG", "steves-iphone"]);
+        let owns = |ip: &str| n.own_device(ip.parse().unwrap()).is_some();
+        assert!(owns("100.64.0.20"));
+        assert!(!owns("100.1.2.3"), "a machine someone shared in is not the owner's");
+        assert!(!owns("192.168.1.20"), "the plain Wi-Fi is not the tailnet");
+        assert!(!owns("100.64.0.10"), "not this machine itself");
+        // The owner's phone reaches the remote; a phone someone shared in doesn't.
+        let phone = n.own_device("100.64.0.30".parse().unwrap()).unwrap();
+        assert_eq!(crate::remote::device_label(&phone.os, &phone.name), "iPhone");
+        assert!(!owns("100.9.9.9"), "a phone someone else shared into the tailnet is refused");
+        assert_eq!(n.remote_url().as_deref(), Some("http://my-mac.tail1234.ts.net:47823/remote"));
+        let names = n.my_names();
+        for h in ["my-mac:47823", "my-mac.tail1234.ts.net:47823", "100.64.0.10:47823"] { assert!(crate::remote::host_ok(Some(h), &names), "{h}"); }
         assert_eq!(n.my_v4(), Some("100.64.0.10".parse().unwrap()));
         assert!(Tailnet::parse(&json!({})).own_peers().is_empty());
     }

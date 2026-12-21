@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- swper on your phone: served by the Mac's own swper over the owner's Tailscale (desktop/src/remote.rs). -->
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="swper">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<title>swper</title>
+<link rel="icon" href="/remote/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/remote/icon.svg">
+<link rel="stylesheet" href="/remote/remote.css">
+</head>
+<body>
+<header>
+  <div class="brand">swper<span class="cursor">_</span></div>
+  <div id="where" class="where"><span id="dot" class="dot"></span><span id="mac"></span></div>
+</header>
+<main id="main">
+  <section id="now" class="now">
+    <div id="nowLine" class="nowline">Connecting…</div>
+    <div id="nowSub" class="sub"></div>
+  </section>
+  <section id="night" class="card night hidden"></section>
+  <section id="cards"></section>
+  <section id="plan" class="plan hidden"></section>
+  <section id="last" class="last hidden"><div class="label">Last reply</div><div id="lastText" class="lasttext"></div></section>
+</main>
+<footer id="composer">
+  <div id="toast" class="toast hidden"></div>
+  <div class="row">
+    <textarea id="input" rows="1" placeholder="Message swper on your Mac" enterkeyhint="send"></textarea>
+    <button id="send" class="btn primary" aria-label="Send">Send</button>
+  </div>
+  <button id="stop" class="btn stop hidden">Stop</button>
+</footer>
+<script src="/remote/remote.js"></script>
+</body>
+</html>

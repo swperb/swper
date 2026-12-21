@@ -176,9 +176,49 @@ carry answers right away; when a stronger computer of yours is around, swper off
   When a computer is reachable both ways, Tailscale wins. Check the announcement with
   `cargo test wifi::live -- --ignored` and `dns-sd -B _swper._tcp`.
 - **Sharing.** On by default for the owner's own machines; **Help my other computers** in the
-  Environment panel turns it off (`sharing.json` in swper's data folder).
+  Environment panel turns it off (`sharing.json` in swper's data folder). The Tailscale listener
+  stays up while sharing is off, for the phone below; then the model's doors answer 503 and
+  `/swper/hello` says not ready, so no other computer hands work to it.
 - **Windows:** the first time BIGRIG's swper listens, Windows Firewall may ask to allow it; allow
   private networks. Not yet in the Swift app (`app/main.swift`).
+
+## Your phone
+
+The owner's iPhone or iPad is a remote for the Mac's swper, with no app to install. On the phone,
+with Tailscale on, open `http://<the Mac's MagicDNS name>:47823/remote` in Safari (**Copy link** on
+the **Your phone** row of the Environment panel puts it on the clipboard; Universal Clipboard pastes
+it on the iPhone), then Share → **Add to Home Screen**. Code: `desktop/src/remote.rs` (mailbox and
+routes), `web/remote/` (the phone page), "your phone as a remote" in `web/app.js`.
+
+- **What it shows and does.** What swper is doing now (Ready, the working line, the task list,
+  *BIGRIG is helping*, the overnight job's progress), the last reply in short, and every card that
+  is waiting: run this command, apply this change (with the same warning when the chat has read
+  personal data), ask_user questions (buttons or a typed answer), hand off to BIGRIG. It can send a
+  message (queued exactly like typing on the Mac while it works, or a new reply when idle) and
+  **Stop** (the reply, or the overnight job). No files, no settings: "Always run in this project"
+  isn't offered on the phone.
+- **Who can open it.** The same Tailscale listener as BIGRIG's (port 47823, on the Mac's Tailscale
+  address only), so only the owner's own devices: a device someone else shared into the tailnet is
+  refused (403), and nothing listens on the plain Wi-Fi or the internet. Because the phone's browser
+  visits other sites too, the remote also checks the `Host` header names this Mac (no DNS
+  rebinding), requires an `X-Swper: 1` header on its API and refuses what the browser marks cross-site (another
+  site can't send it without a CORS preflight, which is refused), sends no CORS headers, and serves a
+  strict CSP. Only over Tailscale: the Wi-Fi Noise channel (`wifi.rs`) never reaches `/remote`.
+- **Plumbing.** The main window's page is the source of truth: approvals are Promises in `app.js`.
+  It pushes a small snapshot to the host when anything in the chat changes (`remoteState`, at most
+  every 400 ms, and every 10 s as a heartbeat); the phone long-polls `GET /remote/api/state?since=N`
+  (answers at once on a change, else after 20 s). The phone posts `{kind: send|answer|stop}` to
+  `/remote/api/act`; the host checks it against the snapshot (an answer only for a card that is
+  waiting, only one of its own buttons or, for a question, typed text; a card answered once is gone),
+  queues it, and nudges the page (`window.swperRemote`); the page also drains `remoteTake` every
+  second while the phone has looked in the last minute, else every 10 s. An answer clicks the Mac
+  card's own button, so the same Promise resolves. Every phone action is noted in the chat
+  (*From your iPhone: Run it*), and a card answered there says *Answered on iPhone*.
+- **Try it without a phone.** `cd desktop && cargo test remote` (routes, owner and Host rules, the
+  mailbox). The page at iPhone size, light and dark, with a stand-in Mac:
+  `node tests/ui_preview/shoot-remote.cjs build/remote-shots`. The Mac side in the UI preview:
+  `index.html?remote=1` (the mock records `window.__remoteState`; put actions in
+  `window.__remoteActs` and call `window.swperRemote()`).
 
 ## Anywhere on the computer: Option+Space and the menu bar
 
