@@ -114,6 +114,7 @@ shared web page whose agent loop (`web/agent.js`) is the same one the evals run.
 - **Which model on which machine:** [INSTALL-DESIGN.md](INSTALL-DESIGN.md).
 - **Releases, signing and updates:** [RELEASING.md](RELEASING.md).
 - **Where it's going:** [ROADMAP.md](ROADMAP.md).
+- **What swper promises, and whether the code keeps it:** [PROMISES.md](PROMISES.md). Read it before changing the pitch or the code behind a promise.
 - **Security problems:** report them privately, see [SECURITY.md](SECURITY.md).
 - **Bugs and failed tasks:** every chat has an ID, and **Help → Report a Problem…** fills in an issue.
 
