@@ -11,7 +11,8 @@ platform=${1:?platform}; out=${2:?out dir}
 archives=$(python3 -c '
 import json, sys
 e = json.load(open(sys.argv[1]))[sys.argv[2]]
-for a in e.get("archives", [e]): print(a["url"], a["sha256"])' "$here/llama.json" "$platform")
+for a in e.get("archives", [e]): print(a["url"], a["sha256"])' "$here/llama.json" "$platform" | tr -d '\r')
+# (Python on Windows ends lines with \r\n; Git Bash drops only the last \r, so drop them all.)
 tmp=$(mktemp -d)
 mkdir -p "$out"
 found=
@@ -20,8 +21,8 @@ while read -r url sha; do
   i=$((i + 1))
   file="$tmp/${url##*/}"
   curl -fsSL --retry 3 -o "$file" "$url"
-  got=$(python3 -c 'import hashlib,sys; h=hashlib.sha256(); f=open(sys.argv[1],"rb"); [h.update(c) for c in iter(lambda: f.read(1<<20), b"")]; print(h.hexdigest())' "$file")
-  [[ $got == "$sha" ]] || { echo "llama.cpp download ${url##*/} doesn't match its pinned SHA-256 ($got)" >&2; exit 1; }
+  got=$(python3 -c 'import hashlib,sys; h=hashlib.sha256(); f=open(sys.argv[1],"rb"); [h.update(c) for c in iter(lambda: f.read(1<<20), b"")]; print(h.hexdigest())' "$file" | tr -d '\r')
+  [[ $got == "$sha" ]] || { echo "llama.cpp download ${url##*/} doesn't match its pinned SHA-256: got $got, pinned $sha" >&2; exit 1; }
   x="$tmp/x$i"; mkdir -p "$x"
   case $file in
     *.zip) python3 -c 'import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$file" "$x" ;;
