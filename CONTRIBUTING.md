@@ -156,6 +156,20 @@ carry answers right away; when a stronger computer of yours is around, swper off
   which switches back and says so in one line.
 - **When it asks.** Project work that builds, scaffolds, refactors, migrates or hunts down a cause,
   or any request over 700 characters; plain chat only for a very long read. Once per chat.
+- **Same Wi-Fi, no Tailscale** (`desktop/src/wifi.rs`). Each swper announces `_swper._tcp` over
+  mDNS with a random device id, the computer's name, `tier` (compute when it has a 12 GB+ GPU or a
+  model above 9B), `vram_gb`, model `size` and `status` (idle/busy). No model names or keys. A
+  stronger-looking computer that isn't paired yet gets the same question; **Connect** asks it to show
+  a 6-digit code, and the person types it on the Mac. The code feeds SPAKE2 (so someone watching the
+  Wi-Fi can't test guesses offline); both sides confirm the key and keep a 32-byte pair secret in
+  the system keychain (ids and names in `paired.json`). From then on every connection is a Noise
+  handshake (`Noise_NNpsk0_25519_ChaChaPoly_BLAKE2s`) keyed by that secret: mutual proof, fresh keys
+  each time, everything on the Wi-Fi encrypted. The listener (port 47824) answers only home and
+  office address ranges; computers it hasn't paired with get no answer. A code lasts two minutes,
+  one pairing at a time, five wrong codes in an hour stop pairing for an hour, and **Don't allow** on
+  the helper ends it. **Forget** in the Environment panel deletes the pairings on that computer.
+  When a computer is reachable both ways, Tailscale wins. Check the announcement with
+  `cargo test wifi::live -- --ignored` and `dns-sd -B _swper._tcp`.
 - **Sharing.** On by default for the owner's own machines; **Help my other computers** in the
   Environment panel turns it off (`sharing.json` in swper's data folder).
 - **Windows:** the first time BIGRIG's swper listens, Windows Firewall may ask to allow it; allow

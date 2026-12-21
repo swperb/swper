@@ -527,6 +527,13 @@
       state.cardWaiting = true;
       try { if (await handoffCard(state.helper)) useHelper(state.helper); } finally { state.cardWaiting = false; }
     }
+    // A stronger computer on the same Wi-Fi that swper hasn't paired with yet: offer it the same
+    // way; saying yes pairs once with a code shown on that computer, then hands off.
+    else if (!state.helper && !state.handoffAsked && (state.sharing?.nearby || []).length && SwperAgent.wantsBigger(full, { project: !!state.project })) {
+      state.handoffAsked = true;
+      state.cardWaiting = true;
+      try { const h = await pairCard(state.sharing.nearby[0]); if (h) useHelper(h); } finally { state.cardWaiting = false; }
+    }
     startAssistant();
     setBusy(true);
     // A question about their mail, with Gmail not connected yet: offer it first, once per chat.
@@ -841,6 +848,62 @@
       $('log').appendChild(box); scrollDown(); yes.focus();
     });
   }
+  // Pairing, on the asking computer: one yes, then the 6-digit code the other computer shows.
+  function pairCard(n) {
+    return new Promise(resolve => {
+      const box = el('div', 'card handoff', `<h3>Would you like to hand this off to ${esc(n.name)}?</h3><p>${esc(n.name)} is on this Wi-Fi and can help with big tasks. Your files stay on this computer; ${esc(n.name)} only does the thinking.</p>`);
+      const row = el('div', 'actions');
+      const end = (v, text) => { box.querySelectorAll('button,input').forEach(b => b.disabled = true); row.remove();
+        box.appendChild(el('p', 'answered', esc(text))); box.classList.add('done'); resolve(v); };
+      const yes = el('button', 'btn primary', 'Connect'), no = el('button', 'btn', 'Keep it here');
+      no.onclick = () => end(null, 'Kept on this computer.');
+      yes.onclick = async () => {
+        yes.disabled = no.disabled = true;
+        let name;
+        try { name = (await call('pairStart', { id: n.id })).name; }
+        catch (e) { return end(null, `${e.message} Kept on this computer.`); }
+        row.innerHTML = '';
+        box.querySelector('p').textContent = `Type the 6-digit code shown on ${name}.`;
+        const code = el('input', 'paircode'); code.inputMode = 'numeric'; code.maxLength = 7; code.placeholder = '000 000'; code.autocomplete = 'off';
+        const go = el('button', 'btn primary', 'Pair'), skip = el('button', 'btn', 'Keep it here');
+        skip.onclick = () => { call('pairFinish', { code: '' }).catch(() => {}); end(null, 'Kept on this computer.'); };
+        go.onclick = async () => {
+          if (code.value.replace(/\D/g, '').length !== 6) { code.focus(); return; }
+          go.disabled = skip.disabled = code.disabled = true;
+          try { await call('pairFinish', { code: code.value }); }
+          catch (e) { return end(null, `${e.message} Kept on this computer.`); }
+          // The host has looked again; the helper is there now, or within a few seconds.
+          for (let i = 0; i < 10 && !state.helper; i++) { try { const p = await call('peers'); state.helper = p.helper || null; state.sharing = p; } catch (_) {} if (!state.helper) await new Promise(r => setTimeout(r, 500)); }
+          showPeers();
+          if (state.helper) end(state.helper, `Paired with ${name}. Handed off.`);
+          else end(null, `Paired with ${name}, but it can't help right now. Kept on this computer.`);
+        };
+        code.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); go.click(); } };
+        row.append(code, go, skip); box.appendChild(row); code.focus();
+      };
+      row.append(yes, no); box.appendChild(row);
+      $('log').appendChild(box); scrollDown(); yes.focus();
+    });
+  }
+  // Pairing, on the helping computer: the host shows the code here and brings the window forward.
+  window.swperPairCode = ({ name, code }) => {
+    const box = el('div', 'card paircard', `<h3>${esc(name)} wants to hand big tasks to this computer</h3><p>To allow it, type this code on ${esc(name)}:</p><div class="bigcode">${esc(code.slice(0, 3))} ${esc(code.slice(3))}</div><p class="hint">Only the thinking happens here; ${esc(name)}'s files stay on ${esc(name)}. The code works for two minutes.</p>`);
+    const row = el('div', 'actions');
+    const no = el('button', 'btn', "Don't allow"); no.onclick = () => { call('pairDecline').catch(() => {}); no.disabled = true; };
+    row.append(no); box.appendChild(row);
+    state.pairBox = box;
+    $('welcome').classList.add('hidden');
+    $('log').appendChild(box); scrollDown();
+  };
+  window.swperPairDone = ({ name, ok }) => {
+    const box = state.pairBox; state.pairBox = null;
+    if (!box) return;
+    box.querySelectorAll('button').forEach(b => b.disabled = true);
+    const r = box.querySelector('.actions'); if (r) r.remove();
+    box.querySelector('.bigcode')?.remove();
+    box.appendChild(el('p', 'answered', esc(ok ? `Paired with ${name}. It can hand big tasks to this computer now.` : `Not paired with ${name}.`)));
+    box.classList.add('done');
+  };
   // The Environment panel: the helper when there is one, and whether this computer helps others.
   function showPeers() {
     const row = $('helperRow'), p = state.sharing || {};
@@ -851,6 +914,7 @@
         $('helperName').textContent = h.name;
         $('helperHint').textContent = state.handedOff ? 'helping now' : 'for big tasks';
         const back = $('helperBack'); back.classList.toggle('hidden', !state.handedOff);
+        $('helperForget').classList.toggle('hidden', !!state.handedOff || h.via !== 'wifi');
       }
     }
     const share = $('shareRow');
@@ -1463,6 +1527,7 @@
   };
   $('autoRun').onchange = e => { state.autoRun = e.target.checked; };
   $('helperBack').onclick = () => { if (state.busy) return; const n = state.handedOff; useLocal(); if (n) $('log').appendChild(el('div', 'notice', esc(`Back on this computer.`))); };
+  $('helperForget').onclick = async () => { if (state.busy) return; try { await call('forgetPaired'); } catch (_) {} state.helper = null; useLocal(); showPeers(); };
   $('shareOn').onchange = e => { call('setSharing', { on: e.target.checked }).catch(() => {}); if (state.sharing) state.sharing.sharing = e.target.checked; };
   $('attach').onclick = async () => {
     try {

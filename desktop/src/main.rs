@@ -21,6 +21,7 @@ mod personal;
 mod server;
 mod tools;
 mod updater;
+mod wifi;
 
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -251,6 +252,15 @@ async fn swper(app: AppHandle, host: State<'_, Host>, op: String, args: Option<V
         "config" => Ok(config_json(&host)),
         // ---- your other computers (peers.rs) ----
         "peers" => Ok(tauri::async_runtime::spawn_blocking(peers::status).await.map_err(|e| e.to_string())?),
+        "pairStart" => { let id = a.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            tauri::async_runtime::spawn_blocking(move || wifi::pair_start(&id)).await.map_err(|e| e.to_string())?.map(|n| json!({"name": n})) }
+        "pairFinish" => { let code = a.get("code").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let name = tauri::async_runtime::spawn_blocking(move || wifi::pair_finish(&code)).await.map_err(|e| e.to_string())??;
+            let app2 = app.clone();
+            tauri::async_runtime::spawn_blocking(move || peers::look_pass(&app2)).await.map_err(|e| e.to_string())?;
+            Ok(json!({"name": name})) }
+        "pairDecline" => { wifi::decline(); Ok(json!(true)) }
+        "forgetPaired" => { wifi::forget_all(); *peers::PEERS.helper.lock().unwrap() = None; Ok(json!(true)) }
         "setSharing" => { peers::set_sharing(a.get("on").and_then(|v| v.as_bool()).unwrap_or(true)); Ok(json!(true)) }
         "restartModel" => {
             let app2 = app.clone();

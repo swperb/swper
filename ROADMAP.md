@@ -181,9 +181,9 @@ work. Nothing to set up.
   project work. Only the model's thinking moves; files, commands, mail and calendar stay on the
   computer that owns them. "Help my other computers" turns sharing off. See
   [CONTRIBUTING.md](CONTRIBUTING.md#your-other-computers).
-- **Next:** the same on plain home Wi-Fi with no Tailscale: find each other over mDNS
-  (`_swper._tcp`), pair once with one tap and a 6-digit code shown on the other screen, then a
-  stored per-device key. A busy graphics card (a game) hands work back automatically.
+- **Done:** the same on plain home Wi-Fi with no Tailscale: found over mDNS (`_swper._tcp`), paired
+  once with one tap and a 6-digit code shown on the other screen (SPAKE2), then encrypted with a
+  stored per-device secret (Noise). A busy graphics card (a game) isn't offered.
 - **Then:** the bigger model on 16 GB cards (the 35B-A3B with its experts partly in system memory),
   so BIGRIG thinks harder, not just faster; the overnight job handed off too; several tries checked
   against the project's build and tests, run on the stronger machine.

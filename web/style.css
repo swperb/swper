@@ -300,3 +300,8 @@ body.panel-off .panel { display: none; }
 /* A small label beside a name, e.g. "Preview". */
 .tag { display: inline-block; margin-left: 4px; padding: 0 5px; border: 1px solid var(--line, #ccc); border-radius: 4px;
   font-size: 10px; line-height: 15px; color: var(--muted, #888); vertical-align: 1px; }
+
+/* Pairing over Wi-Fi: the code on the helping computer, the box for it on the asking one. */
+.card .bigcode { font: 600 30px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .12em; margin: 6px 0 8px; }
+.card input.paircode { width: 9.5em; font: 600 16px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .12em; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; outline: none; }
+.card input.paircode:focus { border-color: var(--line-strong); }

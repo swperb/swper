@@ -130,8 +130,12 @@ pub fn stronger(mine: &Value, theirs: &Value) -> Option<&'static str> {
 
 // ---------- the state the page sees ----------
 
+/// How to reach a helper: its Tailscale address, or a paired computer on the Wi-Fi (wifi.rs).
+#[derive(Clone, PartialEq, Debug)]
+pub enum Via { Tailscale, Wifi(String) }
+
 #[derive(Clone)]
-pub struct Helper { pub name: String, pub addr: SocketAddr, pub hello: Value, pub why: &'static str }
+pub struct Helper { pub name: String, pub addr: SocketAddr, pub hello: Value, pub why: &'static str, pub via: Via }
 
 pub struct Peers {
     pub helper: Mutex<Option<Helper>>,
@@ -141,6 +145,7 @@ pub struct Peers {
     pub answering: std::sync::atomic::AtomicUsize,
 }
 
+static MY_SIZE: Mutex<f64> = Mutex::new(0.0);
 pub static PEERS: Peers = Peers { helper: Mutex::new(None), relay: Mutex::new(None), serving: Mutex::new(None), answering: std::sync::atomic::AtomicUsize::new(0) };
 
 fn sharing_file() -> PathBuf { crate::paths::data_dir().join("sharing.json") }
@@ -161,9 +166,12 @@ pub fn status() -> Value {
         "tailscale": net.me.is_some(),
         "helper": match (helper, relay) {
             (Some(h), Some((port, key))) => json!({"name": h.name, "port": port, "key": key, "why": h.why,
-                "context": h.hello["context"], "model": h.hello["model"]}),
+                "context": h.hello["context"], "model": h.hello["model"], "via": if h.via == Via::Tailscale { "tailscale" } else { "wifi" }}),
             _ => Value::Null,
         },
+        // Stronger-looking computers on the Wi-Fi that aren't paired yet: swper offers to pair once.
+        "nearby": if PEERS.helper.lock().unwrap().is_some() { json!([]) } else { json!(crate::wifi::nearby_unpaired(*MY_SIZE.lock().unwrap())) },
+        "paired": crate::wifi::paired().len(),
         "sharing": sharing_on(),
         "serving": PEERS.serving.lock().unwrap().is_some(),
         "helping": PEERS.answering.load(std::sync::atomic::Ordering::Relaxed),
@@ -177,7 +185,7 @@ impl Request {
     fn header(&self, name: &str) -> Option<&str> { self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str()) }
 }
 
-fn read_request(r: &mut BufReader<TcpStream>) -> Option<Request> {
+fn read_request<R: Read>(r: &mut BufReader<R>) -> Option<Request> {
     let mut line = String::new();
     r.read_line(&mut line).ok()?;
     let mut parts = line.split_whitespace();
@@ -202,17 +210,23 @@ fn read_request(r: &mut BufReader<TcpStream>) -> Option<Request> {
 
 const CORS: &str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n";
 
-fn reply(s: &mut TcpStream, status: &str, ctype: &str, body: &[u8]) {
+fn reply<W: Write>(s: &mut W, status: &str, ctype: &str, body: &[u8]) {
     let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\n{CORS}Connection: close\r\n\r\n", body.len());
     let _ = s.write_all(body);
 }
 
 /// Sends the request to addr and copies the answer back to the caller as it arrives (the model
 /// streams). With cors, the answer's own CORS headers are replaced by the relay's, for the page.
-fn forward(client: &mut TcpStream, addr: SocketAddr, req: &Request, bearer: &str, cors: bool) -> bool {
-    let Ok(mut up) = TcpStream::connect_timeout(&addr, Duration::from_secs(4)) else { return false };
+fn forward<W: Write>(client: &mut W, addr: SocketAddr, req: &Request, bearer: &str, cors: bool) -> bool {
+    let Ok(up) = TcpStream::connect_timeout(&addr, Duration::from_secs(4)) else { return false };
     let _ = up.set_read_timeout(Some(Duration::from_secs(600)));
     let _ = up.set_nodelay(true);
+    forward_over(client, up, &addr.to_string(), req, bearer, cors)
+}
+
+/// The same, over any connection (a TCP socket, or wifi.rs's encrypted channel).
+fn forward_over<W: Write, U: Read + Write>(client: &mut W, mut up: U, host: &str, req: &Request, bearer: &str, cors: bool) -> bool {
+    let addr = host;
     let ctype = req.header("content-type").unwrap_or("application/json");
     let head = format!("{} {} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nAuthorization: Bearer {bearer}\r\nAccept: {}\r\nConnection: close\r\n\r\n",
         req.method, req.path, req.body.len(), req.header("accept").unwrap_or("*/*"));
@@ -228,7 +242,6 @@ fn forward(client: &mut TcpStream, addr: SocketAddr, req: &Request, bearer: &str
         out.push_str(&h);
     }
     if client.write_all(out.as_bytes()).is_err() { return true; }
-    let _ = client.set_nodelay(true);
     let mut buf = [0u8; 16 << 10];
     loop {
         match r.read(&mut buf) { Ok(0) | Err(_) => break, Ok(n) => { if client.write_all(&buf[..n]).is_err() { break; } let _ = client.flush(); } }
@@ -239,13 +252,13 @@ fn forward(client: &mut TcpStream, addr: SocketAddr, req: &Request, bearer: &str
 // ---------- share: this machine helps the owner's others ----------
 
 /// What this machine offers, for /swper/hello. Only for the owner's machines.
-fn hello(app: &AppHandle) -> Value {
+pub fn hello(app: &AppHandle) -> Value {
     let host = app.state::<crate::Host>();
     let (running, model, context) = { let mut sv = host.server.lock().unwrap(); (sv.running(), sv.model.as_ref().and_then(|m| m.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), sv.context) };
     let quick = *host.quick.lock().unwrap();
     let machine = crate::indexer::Record::load().0;
     json!({
-        "swper": env!("CARGO_PKG_VERSION"),
+        "swper": env!("CARGO_PKG_VERSION"), "id": crate::wifi::device_id(),
         "name": tailnet().me.map(|m| m.name).unwrap_or_default(),
         "model": model, "context": context,
         "writePerSecond": machine["measured"]["writePerSecond"],
@@ -269,22 +282,26 @@ fn gpu_busy() -> bool {
 fn serve_one(app: &AppHandle, mut s: TcpStream, from: IpAddr) {
     let _ = s.set_read_timeout(Some(Duration::from_secs(30)));
     if !tailnet().owns(from) { reply(&mut s, "403 Forbidden", "text/plain", b"not one of this owner's computers"); return; }
-    let Ok(clone) = s.try_clone() else { return };
-    let mut r = BufReader::new(clone);
-    let Some(req) = read_request(&mut r) else { return };
+    serve_request(app, &mut s);
+}
+
+/// One request from a computer already known to be the owner's (Tailscale) or paired (Wi-Fi).
+pub fn serve_request<S: Read + Write>(app: &AppHandle, s: &mut S) {
+    let Some(req) = read_request(&mut BufReader::new(&mut *s)) else { return };
+    let s = &mut *s;
     match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/swper/hello") => reply(&mut s, "200 OK", "application/json", hello(app).to_string().as_bytes()),
+        ("GET", "/swper/hello") => reply(s, "200 OK", "application/json", hello(app).to_string().as_bytes()),
         ("POST", "/v1/chat/completions") | ("GET", "/health") => {
-            if !sharing_on() { reply(&mut s, "503 Service Unavailable", "text/plain", b"sharing is off"); return; }
+            if !sharing_on() { reply(s, "503 Service Unavailable", "text/plain", b"sharing is off"); return; }
             let (port, key) = { let sv = app.state::<crate::Host>(); let sv = sv.server.lock().unwrap(); (sv.port, sv.key.clone()) };
             use std::sync::atomic::Ordering;
             PEERS.answering.fetch_add(1, Ordering::Relaxed);
-            if !forward(&mut s, SocketAddr::from(([127, 0, 0, 1], port)), &req, &key, false) {
-                reply(&mut s, "502 Bad Gateway", "text/plain", b"the model server isn't answering");
+            if !forward(s, SocketAddr::from(([127, 0, 0, 1], port)), &req, &key, false) {
+                reply(s, "502 Bad Gateway", "text/plain", b"the model server isn't answering");
             }
             PEERS.answering.fetch_sub(1, Ordering::Relaxed);
         }
-        _ => reply(&mut s, "404 Not Found", "text/plain", b"no"),
+        _ => reply(s, "404 Not Found", "text/plain", b"no"),
     }
 }
 
@@ -328,29 +345,41 @@ fn ask_hello(addr: SocketAddr) -> Option<Value> {
 /// Every 30 s: which of the owner's machines is stronger than this one right now. A helper that
 /// stops answering, gets busy or turns sharing off is dropped at the next look.
 pub fn look(app: AppHandle) {
-    loop {
-        let mine = {
-            let host = app.state::<crate::Host>();
-            let mut sv = host.server.lock().unwrap();
-            json!({"model": sv.model.as_ref().and_then(|m| m.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
-                   "context": sv.context, "running": sv.running(),
-                   "writePerSecond": crate::indexer::Record::load().0["measured"]["writePerSecond"]})
-        };
-        let net = tailnet();
-        let mut best: Option<Helper> = None;
-        for p in net.own_peers() {
-            let Some(ip) = p.ips.iter().copied().find(|i| i.is_ipv4()) else { continue };
-            let addr = SocketAddr::new(ip, PORT);
-            let Some(h) = ask_hello(addr) else { continue };
-            let Some(why) = stronger(&mine, &h) else { continue };
-            let better = best.as_ref().map_or(true, |b| model_size(h["model"].as_str().unwrap_or("")) > model_size(b.hello["model"].as_str().unwrap_or(""))
-                || h["writePerSecond"].as_f64().unwrap_or(0.0) > b.hello["writePerSecond"].as_f64().unwrap_or(0.0));
-            if better { best = Some(Helper { name: if p.name.is_empty() { h["name"].as_str().unwrap_or("").to_string() } else { p.name.clone() }, addr, hello: h, why }); }
-        }
-        if best.is_some() { ensure_relay(); }
-        *PEERS.helper.lock().unwrap() = best;
-        std::thread::sleep(Duration::from_secs(30));
+    loop { look_pass(&app); std::thread::sleep(Duration::from_secs(30)); }
+}
+
+/// One look: also right after pairing, so the new helper is offered at once.
+pub fn look_pass(app: &AppHandle) {
+    let mine = {
+        let host = app.state::<crate::Host>();
+        let mut sv = host.server.lock().unwrap();
+        json!({"model": sv.model.as_ref().and_then(|m| m.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+               "context": sv.context, "running": sv.running(),
+               "writePerSecond": crate::indexer::Record::load().0["measured"]["writePerSecond"]})
+    };
+    *MY_SIZE.lock().unwrap() = model_size(mine["model"].as_str().unwrap_or(""));
+    let net = tailnet();
+    let mut best: Option<Helper> = None;
+    let mut on_tailnet = std::collections::HashSet::new();
+    for p in net.own_peers() {
+        let Some(ip) = p.ips.iter().copied().find(|i| i.is_ipv4()) else { continue };
+        let addr = SocketAddr::new(ip, PORT);
+        let Some(h) = ask_hello(addr) else { continue };
+        if let Some(id) = h["id"].as_str() { on_tailnet.insert(id.to_string()); }
+        let Some(why) = stronger(&mine, &h) else { continue };
+        let better = best.as_ref().map_or(true, |b| model_size(h["model"].as_str().unwrap_or("")) > model_size(b.hello["model"].as_str().unwrap_or(""))
+            || h["writePerSecond"].as_f64().unwrap_or(0.0) > b.hello["writePerSecond"].as_f64().unwrap_or(0.0));
+        if better { best = Some(Helper { name: if p.name.is_empty() { h["name"].as_str().unwrap_or("").to_string() } else { p.name.clone() }, addr, hello: h, why, via: Via::Tailscale }); }
     }
+    // Paired computers on the Wi-Fi, when Tailscale doesn't already reach them.
+    for s in crate::wifi::seen() {
+        if on_tailnet.contains(&s.id) || !crate::wifi::is_paired(&s.id) || best.is_some() { continue; }
+        let Some(h) = crate::wifi::hello_from(&s) else { continue };
+        let Some(why) = stronger(&mine, &h) else { continue };
+        best = Some(Helper { name: s.name.clone(), addr: s.addr, hello: h, why, via: Via::Wifi(s.id.clone()) });
+    }
+    if best.is_some() { ensure_relay(); }
+    *PEERS.helper.lock().unwrap() = best;
 }
 
 // ---------- relay: the page's door to the helper ----------
@@ -382,7 +411,11 @@ fn relay_one(mut s: TcpStream, key: &str) {
     if !matches!((req.method.as_str(), req.path.as_str()), ("POST", "/v1/chat/completions") | ("GET", "/health")) {
         reply(&mut s, "404 Not Found", "text/plain", b"no"); return;
     }
-    if !forward(&mut s, h.addr, &req, "", true) {
+    let sent = match &h.via {
+        Via::Tailscale => forward(&mut s, h.addr, &req, "", true),
+        Via::Wifi(id) => crate::wifi::open(id, h.addr).is_some_and(|n| forward_over(&mut s, n, "swper", &req, "", true)),
+    };
+    if !sent {
         reply(&mut s, "502 Bad Gateway", "text/plain", format!("{} isn't answering", h.name).as_bytes());
     }
 }
@@ -390,6 +423,7 @@ fn relay_one(mut s: TcpStream, key: &str) {
 pub fn start(app: &AppHandle) {
     let a = app.clone(); std::thread::spawn(move || share(a));
     let b = app.clone(); std::thread::spawn(move || look(b));
+    crate::wifi::start(app);
 }
 
 #[cfg(test)]
