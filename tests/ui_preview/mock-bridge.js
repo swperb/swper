@@ -24,6 +24,7 @@
   //   intel     an Intel Mac, which can't run swper yet
   //   (none)    ready: the first screen; ask it to find a file for "found" and "not found"
   // &old=1 makes the mock answer the way the v0.1.0 shell did, for "before" pictures.
+  // &busy=1: another program holds much of the graphics card (PR 3's gpuBusy), for the warning.
   const q = new URLSearchParams(location.search), screen = q.get('screen') || '', old = q.has('old');
   const tier = screen === 'small' ? 'small' : 'full', memoryGB = screen === 'small' ? 8 : 24;
   if (screen === 'small' || screen === 'intel') quick = false;
@@ -72,7 +73,7 @@
     saveReport: a => { console.log('report', a.name, a.content); return '~/Library/Application Support/swper/reports/' + a.name; },
     openIssue: a => { console.log('issue', a.title, a.body); return true; },
     readMail: () => { throw new Error('not found'); },
-    config: () => ({ port: window.__LOCAL.port, key: window.__LOCAL.key, error: '', running: true, log: '', model: quick || tier === 'small' ? 'Qwen_Qwen3.5-4B-IQ4_XS' : 'Qwen_Qwen3.5-9B-Q6_K', quick, tier, context: tier === 'small' ? 8192 : 32768, version: '0.1.0', os: 'Version 26.2', memoryGB, canReport: true }),
+    config: () => ({ port: window.__LOCAL.port, key: window.__LOCAL.key, error: '', running: true, log: '', model: quick || tier === 'small' ? 'Qwen_Qwen3.5-4B-IQ4_XS' : 'Qwen_Qwen3.5-9B-Q6_K', quick, tier, context: tier === 'small' ? 8192 : 32768, version: '0.1.0', os: 'Version 26.2', memoryGB, canReport: true, machine: { model: 'Qwen_Qwen3.5-9B-Q6_K.gguf', context: 32768, gpuBusy: q.has('busy'), measured: { writePerSecond: q.has('busy') ? 3 : 55 }, reasons: ['Example reason from the mock.'] } }),
     pickFolder: () => ({ path: '/demo/pager', name: 'pager' }),
     closeFolder: () => true,
     pickDocument: () => null,
