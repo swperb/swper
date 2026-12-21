@@ -44,7 +44,10 @@ fn config_json(host: &Host) -> Value {
         "port": sv.port, "key": sv.key, "running": running, "log": sv.log.to_string_lossy(),
         "memoryGB": sv.hardware.memory_gb, "context": sv.context,
         "model": sv.model.as_ref().and_then(|m| m.file_stem()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
-        "quick": *host.quick.lock().unwrap(), "version": env!("CARGO_PKG_VERSION"), "os": std::env::consts::OS,
+        "quick": *host.quick.lock().unwrap(),
+        // Which size of model this computer keeps (installer::pick): the page words its hints by it.
+        "tier": host.installer.expected.as_ref().map(|e| if e.file.contains("-2B") { "tiny" } else if e.file.contains("-4B") { "small" } else { "full" }).unwrap_or(""),
+        "version": env!("CARGO_PKG_VERSION"), "os": std::env::consts::OS,
         "canReport": report::issues_url().is_some(), "dev": devweb::dir().is_some(), "host": "tauri",
         "machine": MACHINE.lock().unwrap().clone(),
     })
@@ -55,7 +58,8 @@ fn config_json(host: &Host) -> Value {
 fn start_up(app: AppHandle) {
     let host = app.state::<Host>();
     let inst = &host.installer;
-    if let Some(p) = host.server.lock().unwrap().hardware.problem.clone() { inst.fail(&p, "The hardware check stopped start-up."); return; }
+    // Not a failure: this computer can't run swper yet. The page says so calmly, with no report button.
+    if let Some(p) = host.server.lock().unwrap().hardware.problem.clone() { inst.set("unsupported", &p, 0.0, false); return; }
     // First launch with a small model at hand: answer with it now, get the full one behind it.
     if inst.ready_model().is_none() {
         if let Some(quick) = inst.prepare_quick() {
@@ -434,6 +438,11 @@ async fn swper(app: AppHandle, host: State<'_, Host>, op: String, args: Option<V
             }).await.map_err(|e| e.to_string())?
         }
         // ---- the person's own files and mail (read-only; see personal.rs) ----
+        "foundFile" => {
+            let a2 = a.clone();
+            tauri::async_runtime::spawn_blocking(move || PERSONAL.found_file(s(&a2, "path").unwrap_or(""), s(&a2, "action").unwrap_or("")))
+                .await.map_err(|e| e.to_string())?
+        }
         "findMyFiles" | "readFoundFile" | "searchMail" | "readMail" => {
             let (op2, a2) = (op.clone(), a.clone());
             tauri::async_runtime::spawn_blocking(move || {

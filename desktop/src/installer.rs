@@ -30,16 +30,18 @@ fn parse(v: &Value) -> Option<Expected> {
 
 /// Which listed model this computer should run: the first (best) one it meets the needs of.
 /// mac_gb is the least memory on an Apple Silicon Mac; on a PC, vram_gb the least graphics
-/// memory, and cpu marks the one for a PC without a big enough GPU. None if nothing fits.
+/// memory of a real GPU (none counts as no GPU), else the first cpu model whose ram_gb fits.
+/// The list ends with one that fits anything, so every computer gets a model.
 pub fn pick(models: &[Value], mac: bool, memory_gb: u64, vram_gb: u64) -> Option<usize> {
     let need = |m: &Value, k: &str| m.get(k).and_then(|v| v.as_u64());
     models.iter().position(|m| if mac { need(m, "mac_gb").is_some_and(|g| memory_gb >= g) }
-        else { need(m, "vram_gb").is_some_and(|g| vram_gb >= g) })
-        .or_else(|| (!mac).then(|| models.iter().position(|m| m.get("cpu").and_then(|c| c.as_bool()) == Some(true))).flatten())
+        else { vram_gb > 0 && need(m, "vram_gb").is_some_and(|g| g > 0 && vram_gb >= g) })
+        .or_else(|| (!mac).then(|| models.iter().position(|m| m.get("cpu").and_then(|c| c.as_bool()) == Some(true)
+            && memory_gb >= need(m, "ram_gb").unwrap_or(0))).flatten())
 }
 
 #[derive(Default)]
-struct State { phase: String, message: String, detail: String, progress: f64, up_phase: String, up_message: String, up_progress: f64, full: Option<PathBuf> }
+struct State { quick_first: bool, phase: String, message: String, detail: String, progress: f64, up_phase: String, up_message: String, up_progress: f64, full: Option<PathBuf> }
 
 pub struct Installer {
     pub expected: Option<Expected>,
@@ -69,13 +71,17 @@ impl Installer {
         // A listed model already on this computer is kept, so nobody downloads another 6-10 GB
         // only because a better fit exists; otherwise the best one this computer can run.
         let best = pick(&list, cfg!(target_os = "macos"), hw.memory_gb, hw.vram_gb).and_then(|i| parse(&list[i]));
-        let mut expected = options.iter().find(|e| installed_in(&dir, e).is_some()).cloned().or_else(|| best.clone());
+        let quick = v.get("quick").and_then(parse);
+        // The quick model on disk is only a stand-in, unless it is itself the best fit here.
+        let stand_in = |e: &Expected| quick.as_ref().is_some_and(|q| q.file == e.file) && best.as_ref().map_or(true, |b| b.file != e.file);
+        let mut expected = options.iter().find(|e| installed_in(&dir, e).is_some() && !stand_in(e)).cloned().or_else(|| best.clone());
         let best = best.map(|b| b.file);
+        // Where the quick model is the model, there is nothing to answer ahead of.
+        let quick = quick.filter(|q| expected.as_ref().map_or(true, |e| e.file != q.file));
         // SWPER_MODEL_URL: another https copy of the same pinned file (a mirror, or a test server).
         if let (Some(e), Ok(u)) = (expected.as_mut(), std::env::var("SWPER_MODEL_URL")) {
             if u.starts_with("https://") || (u.starts_with("http://127.0.0.1") && std::env::var("SWPER_TEST_DOWNLOAD").is_ok()) { e.url = Some(u); }
         }
-        let quick = v.get("quick").and_then(parse);
         Installer { expected, best, quick, dir, state: Mutex::new(State { phase: "checking".into(), ..Default::default() }) }
     }
 
@@ -92,7 +98,7 @@ impl Installer {
     }
     pub fn snapshot(&self) -> Value {
         let s = self.state.lock().unwrap();
-        json!({"phase": s.phase, "message": s.message, "detail": s.detail, "progress": s.progress,
+        json!({"phase": s.phase, "message": s.message, "detail": s.detail, "progress": s.progress, "quickFirst": s.quick_first,
                "upgrade": {"phase": s.up_phase, "message": s.up_message, "progress": s.up_progress}})
     }
     pub fn set_full(&self, p: PathBuf) { self.state.lock().unwrap().full = Some(p); }
@@ -119,8 +125,21 @@ impl Installer {
     pub fn prepare_quick(&self) -> Option<PathBuf> {
         let q = self.quick.clone()?;
         if let Some(p) = self.installed(&q) { return Some(p); }
-        let src = self.find_source(&q)?;
-        self.copy(&src, &q, false)
+        if let Some(src) = self.find_source(&q) { return self.copy(&src, &q, false); }
+        // A download with no model at hand: fetch the small one first (a third of the size), so
+        // the first answer comes minutes sooner, then the full one behind it.
+        let url = q.url.clone()?;
+        if self.expected.as_ref().and_then(|e| self.find_source(e)).is_some() { return None; }
+        self.state.lock().unwrap().quick_first = true;
+        let r = loop {
+            match self.download(&url, &q, false) {
+                Download::Done(p) => break Some(p),
+                Download::Failed => break None,   // prepare() tries the full model instead
+                Download::Retry => std::thread::sleep(Duration::from_secs(5)),
+            }
+        };
+        self.state.lock().unwrap().quick_first = false;
+        r
     }
 
     /// Blocks until the full model is ready. Returns its path, or None after set("failed", ...).
@@ -154,7 +173,7 @@ impl Installer {
     fn has_space(&self, e: &Expected, background: bool) -> bool {
         let need = e.bytes + 1_000_000_000;
         if free_bytes(&self.dir).map(|f| f >= need).unwrap_or(true) { return true; }
-        self.set("failed", &format!("swper needs about {} GB of free disk space to finish setting up. Free some space, then open swper again.",
+        self.set("failed", &format!("This computer is almost out of space. Free about {} GB (emptying the Trash or Recycle Bin often does it), then open swper again.",
             (need as f64 / 1e9).ceil()), 0.0, background);
         false
     }
@@ -190,7 +209,7 @@ impl Installer {
             output.sync_all().ok();
             if done != e.bytes || hex(&hash.finalize()) != e.sha256 {
                 let _ = std::fs::remove_file(&part);
-                self.set("failed", "The model file that came with swper is damaged (its checksum does not match). Please download swper again.", 0.0, background);
+                self.set("failed", "swper's download is damaged. Please download swper again.", 0.0, background);
                 return Ok(None);
             }
             Ok(Some(self.install(&part, e).map_err(|x| x.to_string())?))
@@ -217,7 +236,7 @@ impl Installer {
             Ok((sha, bytes)) => {
                 if bytes != e.bytes || sha != e.sha256 {
                     let _ = std::fs::remove_file(&part);
-                    self.set("failed", "The downloaded model didn't match what this version of swper expects (its checksum is wrong), so swper deleted it. Open swper again to try once more.", 0.0, background);
+                    self.set("failed", "Part of the download arrived damaged, so swper threw it away. Open swper again to try once more.", 0.0, background);
                     return Download::Failed;
                 }
                 match self.install(&part, e) {
@@ -226,7 +245,8 @@ impl Installer {
                 }
             }
             Err(msg) => {
-                self.set("waiting", &format!("swper needs to download its AI model once ({:.1} GB). It carries on by itself when this computer is online. ({msg})", e.bytes as f64 / 1e9), 0.0, background);
+                let _ = msg;
+                self.set("waiting", "swper needs the internet once to finish getting ready. It carries on by itself when this computer is back online.", 0.0, background);
                 Download::Retry
             }
         }
@@ -333,12 +353,22 @@ mod tests {
         assert_eq!(name(pick(list, false, 32, 16)).as_deref(), Some("Q8_0"));
         assert_eq!(name(pick(list, false, 32, 12)).as_deref(), Some("Q6_K"));
         assert_eq!(name(pick(list, false, 16, 8)).as_deref(), Some("Q4_K_M"));
-        assert_eq!(name(pick(list, false, 16, 4)).as_deref(), Some("Q4_K_M"));
+        assert!(name(pick(list, false, 16, 4)).unwrap().contains("4B"), "a 4 GB GPU holds the 4B, not the 9B");
         assert_eq!(name(pick(list, false, 64, 0)).as_deref(), Some("Q4_K_M"));
+        // No floor: smaller machines get smaller models, and every machine gets one.
+        let file = |i: Option<usize>| i.map(|i| list[i]["file"].as_str().unwrap().to_string()).unwrap();
+        assert!(file(pick(list, true, 8, 0)).contains("4B"));
+        assert!(file(pick(list, true, 15, 0)).contains("4B"));
+        assert!(file(pick(list, true, 4, 0)).contains("2B"));
+        assert!(file(pick(list, false, 8, 0)).contains("4B"));
+        assert!(file(pick(list, false, 12, 0)).contains("4B"));
+        assert!(file(pick(list, false, 4, 0)).contains("2B"));
+        assert!(file(pick(list, false, 16, 6)).contains("4B"), "a 6 GB GPU holds the 4B");
         // Every pinned model is an https download with a full SHA-256.
         for m in list { let e = parse(m).unwrap(); assert!(e.url.is_some() && e.sha256.len() == 64 && e.bytes > 1 << 30); }
         // Context follows the same memory.
         assert_eq!(crate::server::context_for(true, 16, 0), 32_768);
+        assert_eq!(crate::server::context_for(true, 8, 0), 8_192);
         assert_eq!(crate::server::context_for(false, 32, 16), 131_072);
         assert_eq!(crate::server::context_for(false, 32, 8), 32_768);
     }

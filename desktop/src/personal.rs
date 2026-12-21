@@ -111,6 +111,36 @@ impl Personal {
         }).collect()))
     }
 
+    /// A file a search showed, for the result card: "reveal" (show it in the file manager),
+    /// "open" (in its own app) or "thumb" (a small picture of an image, as a data: URL; "" for
+    /// other files). Only files find_files returned, like read_found. No shell is involved.
+    pub fn found_file(&self, path: &str, action: &str) -> Result<Value, String> {
+        let p = expand(path);
+        if !self.found_paths.lock().unwrap().contains(&p) || !p.exists() { return Err("That file isn't there anymore.".into()); }
+        let run = |exe: &str, args: Vec<std::ffi::OsString>| std::process::Command::new(exe).args(args)
+            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+            .spawn().map(|_| json!(true)).map_err(|e| format!("Couldn't open it: {e}"));
+        let os = |x: &str| std::ffi::OsString::from(x);
+        match action {
+            "reveal" if cfg!(target_os = "macos") => run("/usr/bin/open", vec![os("-R"), p.clone().into()]),
+            "reveal" if cfg!(windows) => { let mut a = os("/select,"); a.push(&p); run("explorer", vec![a]) }
+            "reveal" => run("xdg-open", vec![p.parent().unwrap_or(&p).into()]),
+            "open" if cfg!(target_os = "macos") => run("/usr/bin/open", vec![p.clone().into()]),
+            "open" if cfg!(windows) => run("explorer", vec![p.clone().into()]),
+            "open" => run("xdg-open", vec![p.clone().into()]),
+            "thumb" => {
+                use base64::Engine;
+                let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+                let mime = match ext.as_str() { "jpg" | "jpeg" => "image/jpeg", "png" => "image/png", "gif" => "image/gif", "webp" => "image/webp", _ => "" };
+                let small = std::fs::metadata(&p).map(|m| m.len() < 8_000_000).unwrap_or(false);
+                if mime.is_empty() || !small { return Ok(json!("")); }
+                let bytes = std::fs::read(&p).map_err(|e| e.to_string())?;
+                Ok(json!(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))))
+            }
+            _ => Err(format!("unknown action {action}")),
+        }
+    }
+
     pub fn read_found(&self, path: &str) -> Result<String, String> {
         let p = expand(path);
         if !self.found_paths.lock().unwrap().contains(&p) {
