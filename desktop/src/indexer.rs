@@ -25,6 +25,8 @@ pub struct Machine {
     pub memory_gb: u64,
     pub gpu: String,
     pub vram_gb: u64,
+    /// Graphics memory free when swper started (GB); not part of the fingerprint, since it changes.
+    pub vram_free_gb: Option<f64>,
 }
 
 fn run(prog: &str, args: &[&str]) -> String {
@@ -37,7 +39,7 @@ fn run(prog: &str, args: &[&str]) -> String {
 
 impl Machine {
     /// memory_gb and vram_gb come from server::Hardware, which reads them once.
-    pub fn detect(memory_gb: u64, vram_gb: u64) -> Machine {
+    pub fn detect(memory_gb: u64, vram_gb: u64, vram_free_gb: Option<f64>) -> Machine {
         let cpu = if cfg!(target_os = "macos") { run("/usr/sbin/sysctl", &["-n", "machdep.cpu.brand_string"]) }
             else if cfg!(windows) { run("powershell", &["-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_Processor | Select-Object -First 1).Name"]) }
             else { std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default().lines()
@@ -47,7 +49,7 @@ impl Machine {
         Machine {
             os: std::env::consts::OS.into(), arch: std::env::consts::ARCH.into(), cpu,
             threads: std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(0),
-            memory_gb, gpu, vram_gb,
+            memory_gb, gpu, vram_gb, vram_free_gb,
         }
     }
 
@@ -70,11 +72,13 @@ pub struct Plan {
     /// true: let llama.cpp fit the model to the GPU's memory (--fit), putting what doesn't fit on
     /// the CPU. false: the whole model on the GPU (Macs, and PCs whose GPU holds all of it).
     pub fit: bool,
+    /// Other programs hold a good part of the GPU's memory: a speed measured now isn't typical.
+    pub busy: bool,
     pub reasons: Vec<String>,
 }
 
 fn gb(bytes: u64) -> f64 { (bytes as f64 / 1e9 * 10.0).round() / 10.0 }
-fn short(file: &str) -> String { file.trim_end_matches(".gguf").replace("Qwen_", "").replace('-', " ") }
+pub fn short(file: &str) -> String { file.trim_end_matches(".gguf").replace("Qwen_", "").replace('-', " ") }
 
 /// The plan for running `model_file` (`model_bytes` big) with the context the hardware allows.
 /// `best` is the model installer::pick chose for this machine; when another one is installed
@@ -92,13 +96,25 @@ pub fn plan(m: &Machine, model_file: &str, model_bytes: u64, best: Option<&str>,
     if let Some(b) = best.filter(|b| *b != model_file) {
         reasons.push(format!("{} would fit this machine better; swper keeps the model it already has rather than download another. Delete it in the models folder to switch.", short(b)));
     }
-    reasons.push(format!("{}K tokens of context: about {} GB of memory on top of the model.", context / 1024, context / 32_768));
+    reasons.push(format!("{}K tokens of context: about {} GB of memory on top of the model.", context / 1024, ((context as f64 / 32_768.0 * 0.75).round() as u64).max(1)));
     // On a PC, the GPU's memory has to hold the model and its context; when it can't, llama.cpp
     // splits the model between GPU and CPU instead of failing.
-    let need = model_bytes as f64 / 1e9 + context as f64 / 32_768.0 + 1.0;
-    let fit = !m.mac() && (m.vram_gb as f64) < need;
-    if fit && m.vram_gb > 0 { reasons.push(format!("The GPU holds part of the model ({} GB needed, {} GB there); the rest runs on the processor.", need.round(), m.vram_gb)); }
-    Plan { context, fit, reasons }
+    // What the GPU needs: the model, about 0.75 GB per 32K of context (measured: Q8_0 with 128K
+    // took 12.8 GB on a 16 GB card), and some room. It's compared with what's free now: a game or
+    // another AI app may hold part of it, and a model that doesn't fit spills into shared memory,
+    // many times slower, without saying so. The desktop itself holds 1-2 GB, which is normal.
+    let need = model_bytes as f64 / 1e9 + context as f64 / 32_768.0 * 0.75 + 0.5;
+    let total = m.vram_gb as f64;
+    let free = m.vram_free_gb.unwrap_or(total - 1.0).min(total);
+    let fit = !m.mac() && free < need;
+    let in_use = total - free;
+    let busy = fit && m.vram_gb > 0 && in_use >= 2.5 && total - 1.0 >= need;   // would fit once they close
+    if busy {
+        reasons.push(format!("Other programs are using {:.0} GB of the graphics memory right now, so part of the model runs on the processor and swper is slower. Close them and reopen swper for full speed.", in_use));
+    } else if fit && m.vram_gb > 0 {
+        reasons.push(format!("The GPU holds part of the model ({:.0} GB needed, {:.0} GB free); the rest runs on the processor.", need, free));
+    }
+    Plan { context, fit, busy, reasons }
 }
 
 /// The context to try after the model server failed to start with `failed`: half of it, never
@@ -147,14 +163,24 @@ impl Record {
 
     pub fn new(m: &Machine, model_file: &str, plan: &Plan) -> Record {
         Record(json!({"fingerprint": m.fingerprint(), "machine": m.to_json(), "model": model_file,
-                      "context": plan.context, "fit": plan.fit, "reasons": plan.reasons, "measured": null}))
+                      "context": plan.context, "fit": plan.fit, "gpuBusy": plan.busy, "reasons": plan.reasons, "measured": null}))
     }
-    pub fn set_measured(&mut self, prompt_tps: f64, gen_tps: f64) {
+    /// busy: measured while other programs held much of the GPU's memory, so it's measured again
+    /// on a later start.
+    pub fn set_measured(&mut self, prompt_tps: f64, gen_tps: f64, busy: bool) {
         let speed = gen_tps.round();
         let note = if gen_tps < 5.0 { format!("Writes about {speed} tokens a second here: expect long answers to take a while.") }
             else { format!("Reads about {} and writes about {speed} tokens a second here.", prompt_tps.round()) };
         if let Some(r) = self.0.get_mut("reasons").and_then(|r| r.as_array_mut()) { r.push(Value::String(note)); }
-        self.0["measured"] = json!({"warm": true, "promptPerSecond": (prompt_tps * 10.0).round() / 10.0, "writePerSecond": (gen_tps * 10.0).round() / 10.0});
+        self.0["measured"] = json!({"warm": true, "busy": busy, "promptPerSecond": (prompt_tps * 10.0).round() / 10.0, "writePerSecond": (gen_tps * 10.0).round() / 10.0});
+    }
+    /// A speed measured before, shown while other programs hold the graphics card: it's what
+    /// this machine does once the card is free, not now.
+    pub fn set_measured_when_free(&mut self, prompt_tps: f64, gen_tps: f64) {
+        self.set_measured(prompt_tps, gen_tps, false);
+        if let Some(last) = self.0.get_mut("reasons").and_then(|r| r.as_array_mut()).and_then(|r| r.last_mut()) {
+            *last = Value::String(format!("When the graphics card is free, it reads about {} and writes about {} tokens a second here.", prompt_tps.round(), gen_tps.round()));
+        }
     }
     pub fn note(&mut self, why: String) {
         if let Some(r) = self.0.get_mut("reasons").and_then(|r| r.as_array_mut()) { r.push(Value::String(why)); }
@@ -165,11 +191,11 @@ impl Record {
 mod tests {
     use super::*;
 
-    fn pc(vram: u64) -> Machine { Machine { os: "windows".into(), arch: "x86_64".into(), cpu: "CPU".into(), threads: 16, memory_gb: 32, gpu: if vram > 0 { "GPU".into() } else { String::new() }, vram_gb: vram } }
+    fn pc(vram: u64) -> Machine { Machine { os: "windows".into(), arch: "x86_64".into(), cpu: "CPU".into(), threads: 16, memory_gb: 32, gpu: if vram > 0 { "GPU".into() } else { String::new() }, vram_gb: vram, vram_free_gb: None } }
 
     #[test]
     fn the_plan_fits_the_machine_and_says_why() {
-        let mac = Machine { os: "macos".into(), arch: "aarch64".into(), cpu: "Apple M".into(), threads: 12, memory_gb: 24, gpu: "Apple M".into(), vram_gb: 0 };
+        let mac = Machine { os: "macos".into(), arch: "aarch64".into(), cpu: "Apple M".into(), threads: 12, memory_gb: 24, gpu: "Apple M".into(), vram_gb: 0, vram_free_gb: None };
         let p = plan(&mac, "Qwen_Qwen3.5-9B-Q6_K.gguf", 7_958_818_848, Some("Qwen_Qwen3.5-9B-Q6_K.gguf"), 131_072);
         assert!(!p.fit && p.reasons.len() == 2 && p.reasons[0].contains("24 GB"));
         // A 20 GB card holds the 8-bit model and 128K of context whole.
@@ -186,6 +212,34 @@ mod tests {
     }
 
     #[test]
+    fn a_busy_gpu_is_planned_for_what_is_free() {
+        let q8 = ("Qwen_Qwen3.5-9B-Q8_0.gguf", 9_804_541_984u64);
+        let with_free = |free: f64| Machine { vram_free_gb: Some(free), ..pc(16) };
+        // Nearly all free: the model and 128K of context go on the GPU whole, at full speed.
+        // Idle, as measured on a 16 GB card: the desktop holds about 2 GB.
+        let p = plan(&with_free(13.95), q8.0, q8.1, None, 131_072);
+        assert!(!p.fit && !p.busy, "{:?}", p.reasons);
+        // Another model holds 8 GB: swper fits around it and says why, instead of spilling
+        // into shared memory, which is many times slower.
+        let p = plan(&with_free(6.0), q8.0, q8.1, None, 131_072);
+        assert!(p.fit && p.busy);
+        assert!(p.reasons.iter().any(|r| r.contains("Other programs are using 10 GB")), "{:?}", p.reasons);
+        // A 12 GB card, idle, holds Q6_K with 64K whole.
+        let p = plan(&Machine { vram_free_gb: Some(10.3), ..pc(12) }, "Qwen_Qwen3.5-9B-Q6_K.gguf", 7_958_818_848, None, 65_536);
+        assert!(!p.fit && !p.busy, "{:?}", p.reasons);
+        // A measurement on a busy GPU is kept as provisional.
+        let mut r = Record::new(&with_free(6.0), q8.0, &plan(&with_free(6.0), q8.0, q8.1, None, 131_072));
+        r.set_measured(30.0, 2.5, true);
+        assert_eq!(r.0["measured"]["busy"], true);
+        // A speed from a free card, shown while it's busy, says so.
+        let mut r = Record::new(&with_free(6.0), q8.0, &plan(&with_free(6.0), q8.0, q8.1, None, 131_072));
+        r.set_measured_when_free(4083.6, 85.9);
+        let last = r.0["reasons"].as_array().unwrap().last().unwrap().as_str().unwrap().to_string();
+        assert!(last.starts_with("When the graphics card is free") && last.contains("86 tokens"), "{last}");
+        assert_eq!(r.0["measured"]["busy"], false);
+    }
+
+    #[test]
     fn a_failed_start_retries_with_less_context_and_remembers() {
         assert_eq!(next_context(131_072), Some(65_536));
         assert_eq!(next_context(16_384), Some(8_192));
@@ -197,7 +251,7 @@ mod tests {
         assert_eq!(r.context_that_worked(&m, "m.gguf"), Some(16_384));
         assert_eq!(r.context_that_worked(&m, "other.gguf"), None);
         assert_eq!(r.context_that_worked(&pc(12), "m.gguf"), None);   // new hardware: index again
-        r.set_measured(400.0, 3.2);
+        r.set_measured(400.0, 3.2, false);
         assert!(r.0["reasons"].as_array().unwrap().last().unwrap().as_str().unwrap().contains("take a while"));
     }
 }

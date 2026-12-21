@@ -63,29 +63,41 @@ fn start_up(app: AppHandle) {
     let inst = &host.installer;
     // Not a failure: this computer can't run swper yet. The page says so calmly, with no report button.
     if let Some(p) = host.server.lock().unwrap().hardware.problem.clone() { inst.set("unsupported", &p, 0.0, false); return; }
-    // First launch with a small model at hand: answer with it now, get the full one behind it.
+    // First launch with a small model at hand: answer with it now, get the full one behind it
+    // (where a big model fits: the 9B, then the big one, each switched to between turns).
     if inst.ready_model().is_none() {
-        if let Some(quick) = inst.prepare_quick() {
+        if let Some((first, next)) = inst.stand_in() {
+            let small = inst.quick.as_ref().is_some_and(|q| first.file_name().is_some_and(|n| n.to_string_lossy() == q.file));
             let port = {
                 let mut sv = host.server.lock().unwrap();
                 // Little context is enough, and less memory keeps the computer responsive meanwhile.
-                if let Err(e) = sv.start(quick, 32_768, false) { engine_failed(inst, &e); return; }
+                if let Err(e) = sv.start(first, if small { 32_768 } else { 0 }, false) { engine_failed(inst, &e); return; }
                 sv.port
             };
             *host.quick.lock().unwrap() = true;
             inst.set("ready", "", 1.0, false);
-            server::wait_port_healthy(port, std::time::Duration::from_secs(120));   // the first answer comes first
-            if let Some(full) = inst.prepare(true) {
-                inst.set_full(full);
-                inst.set("ready", "", 1.0, true);
+            if !server::wait_port_healthy(port, std::time::Duration::from_secs(120)) {   // the first answer comes first
+                // CUDA stopped while loading: the same stand-in model on the default build.
+                let mut sv = host.server.lock().unwrap();
+                if !sv.running() && sv.give_up_cuda() {
+                    let (model, ctx) = (sv.model.clone().unwrap_or_default(), sv.context);
+                    if let Err(e) = sv.start(model, ctx, true) { drop(sv); engine_failed(inst, &e); return; }
+                    let port = sv.port;
+                    drop(sv);
+                    server::wait_port_healthy(port, std::time::Duration::from_secs(120));
+                }
+            }
+            for e in next {
+                let Some(path) = inst.prepare_one(&e, true) else { return };
+                inst.offer(path);
                 if let Some(w) = app.get_webview_window("main") { let _ = w.eval("window.swperUpgradeReady && window.swperUpgradeReady()"); }
             }
             return;
         }
     }
     let Some(model) = inst.prepare(false) else { return };
-    inst.remove_quick();   // left over if swper quit before switching last time
-    index_and_start(&host, model);
+    inst.remove_quick(keeps_quick(&host));   // left over if swper quit before switching last time
+    index_and_start(&app, &host, model);
 }
 
 /// The model server couldn't start: plain words for the person, the error itself for a report.
@@ -101,16 +113,44 @@ static MACHINE: Mutex<Value> = Mutex::new(Value::Null);
 /// Starts the model server the way the machine indexer plans it: the context that worked last
 /// time (or the hardware's), the GPU fitted or not; a context too big to start is halved until it
 /// starts; the first time on this machine and model, a short timed prompt measures the speed.
-fn index_and_start(host: &Host, model: std::path::PathBuf) {
+/// A PC with a graphics card keeps the small model, to answer with while another program holds
+/// much of the card (see index_and_start). On a Mac, memory is shared and the case doesn't arise.
+fn keeps_quick(host: &Host) -> bool { !cfg!(target_os = "macos") && host.server.lock().unwrap().hardware.vram_gb >= 8 }
+
+fn index_and_start(app: &AppHandle, host: &Host, model: std::path::PathBuf) {
     let inst = &host.installer;
     let (memory, vram, hw_context) = { let sv = host.server.lock().unwrap(); (sv.hardware.memory_gb, sv.hardware.vram_gb, sv.hardware.context) };
-    let machine = indexer::Machine::detect(memory, vram);
+    let machine = indexer::Machine::detect(memory, vram, server::vram_free_gb());
     let file = model.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let bytes = std::fs::metadata(&model).map(|m| m.len()).unwrap_or(0);
     let before = indexer::Record::load();
     let known = before.context_that_worked(&machine, &file);
     // What worked before wins only when it's smaller: it's what this machine taught swper.
     let mut plan = indexer::plan(&machine, &file, bytes, inst.best.as_deref(), known.map_or(hw_context, |k| k.min(hw_context)));
+    // Another program holds so much of the graphics card that the full model would run mostly on
+    // the processor (a few words a second). If the small model fits on the card whole, answer with
+    // it at full speed, and go back to the full one once the card has room.
+    if plan.busy {
+        if let Some(q) = inst.quick_installed() {
+            let qfile = q.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let qbytes = std::fs::metadata(&q).map(|m| m.len()).unwrap_or(0);
+            let qplan = indexer::plan(&machine, &qfile, qbytes, None, 32_768);
+            let started = !qplan.fit && { let mut sv = host.server.lock().unwrap(); sv.fit = false; sv.start(q, 32_768, false).is_ok() };
+            if started {
+                *host.quick.lock().unwrap() = true;
+                inst.offer(model.clone());
+                inst.set("ready", "", 1.0, false);
+                let in_use = machine.vram_free_gb.map_or(0.0, |f| vram as f64 - f);
+                let mut r = indexer::Record::new(&machine, &qfile, &qplan);
+                r.0["gpuBusy"] = true.into();
+                r.note(format!("Another program is using {in_use:.0} GB of the graphics memory, so swper answers with its smaller model ({}), fully on the graphics card. It goes back to {} once the memory is free.",
+                               indexer::short(&qfile), indexer::short(&file)));
+                *MACHINE.lock().unwrap() = r.0;   // not saved: machine.json describes the full model
+                watch_for_room(app.clone(), machine, file, bytes, plan.context, qbytes);
+                return;
+            }
+        }
+    }
     let mut record = indexer::Record::new(&machine, &file, &plan);
     let mut first = true;
     let port = loop {
@@ -125,6 +165,11 @@ fn index_and_start(host: &Host, model: std::path::PathBuf) {
             if !host.server.lock().unwrap().running() { stopped = true; break; }
         }
         if !stopped { break port; }
+        // The CUDA build stopped: the same plan on the default build before asking for less.
+        if host.server.lock().unwrap().give_up_cuda() {
+            record.note("The CUDA build stopped while loading here, so swper runs the model with the Vulkan build.".into());
+            continue;
+        }
         // It stopped while loading, usually for want of memory: try again with less context.
         let Some(smaller) = indexer::next_context(plan.context) else {
             inst.fail("swper's AI engine stopped while loading. This usually means the computer ran short of memory: close some apps, then open swper again.",
@@ -134,14 +179,25 @@ fn index_and_start(host: &Host, model: std::path::PathBuf) {
         plan.context = smaller;
         record.0["context"] = smaller.into();
     };
-    // Measure once per machine, model and context; otherwise keep what was measured before.
-    let same = known == Some(plan.context) && before.0.get("measured").is_some_and(|m| m.get("warm").is_some());   // 0.1.0 measured cold
-    if same { record = before; }
-    else {
-        let key = host.server.lock().unwrap().key.clone();
-        if let Some((read, write)) = indexer::measure(port, &key) { record.set_measured(read, write); }
-        record.save();
+    let backend = host.server.lock().unwrap().backend.name();
+    record.0["backend"] = backend.into();
+    record.note(format!("llama.cpp's {backend} build runs the model."));
+    // Measure once per machine, model, context and llama.cpp build, and keep that. A speed measured cold (0.1.0)
+    // or on a busy GPU isn't typical, so it's measured again. The reasons are always today's plan.
+    let prev = before.0.get("measured")
+        .filter(|m| m.get("warm").is_some() && m.get("busy").and_then(|b| b.as_bool()) != Some(true))
+        .filter(|_| known == Some(plan.context))
+        .filter(|_| before.0.get("backend").and_then(|b| b.as_str()).unwrap_or("Vulkan") == backend || cfg!(target_os = "macos"))
+        .and_then(|m| Some((m.get("promptPerSecond")?.as_f64()?, m.get("writePerSecond")?.as_f64()?)));
+    match prev {
+        Some((read, write)) if plan.busy => record.set_measured_when_free(read, write),
+        Some((read, write)) => record.set_measured(read, write, false),
+        None => {
+            let key = host.server.lock().unwrap().key.clone();
+            if let Some((read, write)) = indexer::measure(port, &key) { record.set_measured(read, write, plan.busy); }
+        }
     }
+    record.save();
     *MACHINE.lock().unwrap() = record.0;
 }
 
@@ -178,7 +234,7 @@ fn start_improve(host: &Host, root: &std::path::Path, runs: u32) -> Result<Value
     let mut slot = host.improve.lock().unwrap();
     if slot.as_mut().map(|r| r.running()).unwrap_or(false) { return Err("swper is already improving itself.".into()); }
     if host.job.lock().unwrap().is_some() { return Err("An overnight job is running. Let it finish first.".into()); }
-    if *host.quick.lock().unwrap() { return Err("swper is still getting its full model. Improve it once that's done, so the scores are for the model you use.".into()); }
+    if *host.quick.lock().unwrap() { return Err("swper is answering with its smaller model right now. Improve it once it's back on the full model, so the scores are for the model you use.".into()); }
     let (url, key_file) = {
         let mut sv = host.server.lock().unwrap();
         if !sv.running() { return Err("The model isn't running. Quit and reopen swper, then try again.".into()); }
@@ -216,24 +272,76 @@ fn nightly_improve(app: AppHandle) {
     }
 }
 
+/// While the small model stands in for a busy graphics card: every 20 seconds, see whether the
+/// full model would fit on the card again (counting what the small one gives back when it stops),
+/// and if so ask the page to switch between turns.
+fn watch_for_room(app: AppHandle, machine: indexer::Machine, file: String, bytes: u64, context: u32, quick_bytes: u64) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(20));
+        if !*app.state::<Host>().quick.lock().unwrap() { return; }
+        let Some(free) = server::vram_free_gb() else { continue };
+        let freed = quick_bytes as f64 / 1e9 + 0.75;   // the small model and its 32K of context
+        let m = indexer::Machine { vram_free_gb: Some(free + freed), ..machine.clone() };
+        if !indexer::plan(&m, &file, bytes, None, context).fit {
+            if let Some(w) = app.get_webview_window("main") { let _ = w.eval("window.swperUpgradeReady && window.swperUpgradeReady()"); }
+        }
+    });
+}
+
+/// What the Environment panel shows once the full model runs: today's plan, and the speed
+/// measured before for this machine and model.
+fn describe_full(host: &Host, model: &std::path::Path, context: u32) -> Value {
+    let (memory, vram) = { let sv = host.server.lock().unwrap(); (sv.hardware.memory_gb, sv.hardware.vram_gb) };
+    let machine = indexer::Machine::detect(memory, vram, server::vram_free_gb());
+    let file = model.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let bytes = std::fs::metadata(model).map(|m| m.len()).unwrap_or(0);
+    let plan = indexer::plan(&machine, &file, bytes, host.installer.best.as_deref(), context);
+    let mut r = indexer::Record::new(&machine, &file, &plan);
+    let before = indexer::Record::load();
+    if before.0.get("model").and_then(|v| v.as_str()) == Some(file.as_str()) {
+        if let Some(m) = before.0.get("measured").filter(|m| !m.is_null()) {
+            if let (Some(a), Some(b)) = (m.get("promptPerSecond").and_then(|v| v.as_f64()), m.get("writePerSecond").and_then(|v| v.as_f64())) {
+                r.set_measured(a, b, false);
+            }
+        }
+    }
+    r.0
+}
+
 /// From the small model to the full one, between turns. With memory to spare the full model
 /// loads while the small one still answers; on 16 GB computers the small one stops first.
 fn switch_to_full(app: &AppHandle) -> Result<Value, String> {
     let host = app.state::<Host>();
-    let Some(full) = host.installer.full().filter(|_| *host.quick.lock().unwrap()) else { return Ok(config_json(&host)) };
-    let overlap = host.server.lock().unwrap().hardware.memory_gb >= 24;
+    if !*host.quick.lock().unwrap() { return Ok(config_json(&host)); }
+    let Some(full) = host.installer.take_offer() else { return Ok(config_json(&host)) };
+    // Both load at once only when there's room for both: in the GPU's memory on a PC with one.
+    let overlap = {
+        let sv = host.server.lock().unwrap();
+        let gb = |p: Option<&std::path::Path>| p.and_then(|p| std::fs::metadata(p).ok()).map_or(0.0, |m| m.len() as f64 / 1e9);
+        let room = if cfg!(target_os = "macos") || sv.hardware.vram_gb < 8 { sv.hardware.memory_gb as f64 * 0.7 } else { sv.hardware.vram_gb as f64 };
+        gb(sv.model.as_deref()) + gb(Some(&full)) + 4.0 <= room
+    };
     if !overlap { host.server.lock().unwrap().stop(); }
     let mut next = server::ModelServer::new();
-    next.start(full, 0, false)?;
-    if !next.wait_healthy(std::time::Duration::from_secs(180)) {
+    next.start(full.clone(), 0, false)?;
+    let mut healthy = next.wait_healthy(std::time::Duration::from_secs(180));
+    if !healthy && !next.running() && next.give_up_cuda() {
+        next.stop();
+        next.start(full.clone(), 0, false)?;
+        healthy = next.wait_healthy(std::time::Duration::from_secs(180));
+    }
+    if !healthy {
         let log = next.log.display().to_string();
         next.stop();
         return Err(format!("The full model did not start. Details are in {log}"));
     }
+    let last = host.installer.is_final(&full);
     let mut old = std::mem::replace(&mut *host.server.lock().unwrap(), next);
-    *host.quick.lock().unwrap() = false;
+    *host.quick.lock().unwrap() = !last;   // the 9B, with the big model still on its way
     if overlap { old.stop(); }
-    host.installer.remove_quick();
+    if last { host.installer.remove_quick(keeps_quick(&host)); }
+    let context = host.server.lock().unwrap().context;
+    *MACHINE.lock().unwrap() = describe_full(&host, &full, context);
     Ok(config_json(&host))
 }
 
@@ -349,7 +457,7 @@ async fn swper(app: AppHandle, host: State<'_, Host>, op: String, args: Option<V
         }
         "reportStartup" => {
             let machine = MACHINE.lock().unwrap().get("machine").cloned().unwrap_or_else(|| {
-                let sv = host.server.lock().unwrap(); indexer::Machine::detect(sv.hardware.memory_gb, sv.hardware.vram_gb).to_json() });
+                let sv = host.server.lock().unwrap(); indexer::Machine::detect(sv.hardware.memory_gb, sv.hardware.vram_gb, server::vram_free_gb()).to_json() });
             let (path, title, body) = report::startup(s(&a, "message").unwrap_or(""), s(&a, "detail").unwrap_or(""), &machine)?;
             let opened = match report::issues_url() { Some(base) => open_in_browser(&report::issue_link(&base, &title, &body)).is_ok(), None => false };
             Ok(json!({"path": report::redact(&path), "opened": opened}))

@@ -323,3 +323,4 @@ body.bar-mode > :not(#bar) { display: none !important; }
 .qbar .fcard .thumb { width: 36px; height: 36px; }
 .qbar-foot { display: flex; align-items: center; gap: 8px; padding: 8px 14px 10px 20px; border-top: 1px solid var(--line); font-size: 12.5px; }
 .qbar-foot .grow { flex: 1; }
+#machineHint.warn { color: var(--bad); }

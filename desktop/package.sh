@@ -6,7 +6,7 @@
 # the app looks for them. The model is not inside: the app copies it from a .model folder next
 # to it, or downloads it on first launch (see installer.rs).
 # Settings: bundle.json (shared with CI). SWPER_BUNDLES picks the formats (e.g. app).
-# Output: target/release/bundle/ (macOS: .app and .dmg; Linux: .deb and .AppImage; Windows: .msi
+# Output: target/release/bundle/ (macOS: .app and .dmg; Linux: .deb and .AppImage; Windows: -setup.exe
 # and the setup .exe). On a Mac it signs with SWPER_SIGN_IDENTITY or an Apple Development
 # certificate when there is one; a public release needs Developer ID and notarization.
 set -e
@@ -22,7 +22,7 @@ case $(uname) in
           ident=${SWPER_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | grep -m1 '"Apple Development' | awk '{print $2}')}
           [[ -n $ident ]] && export APPLE_SIGNING_IDENTITY=$ident ;;
   Linux)  bundles=deb,appimage ;;
-  *)      bundles=msi,nsis ;;
+  *)      bundles=nsis ;;   # the -setup.exe: what the updater installs
 esac
 # Source paths are kept in the program for error messages: write them without this computer's
 # folders (which contain the username), so nothing personal ships (scripts/privacy_scan.sh checks).

@@ -637,8 +637,12 @@
     const quant = (String(m.model || c.model || '').match(/-(I?Q\d\w*)(\.gguf)?$/) || [])[1];
     const ctx = m.context || c.context;
     const speed = m.measured && m.measured.writePerSecond ? `${Math.round(m.measured.writePerSecond)} tokens/s` : '';
-    hint.textContent = 'this computer';
-    hint.title = ['How swper set itself up for this computer:',
+    // Other programs hold much of the graphics card's memory: say so where it's seen, in plain
+    // words short enough for the panel; the hover says why.
+    hint.textContent = m.gpuBusy ? 'Slower right now' : 'this computer';
+    hint.classList.toggle('warn', !!m.gpuBusy);
+    hint.title = [m.gpuBusy ? 'Another program is using much of the graphics card, so answers are slower until it closes.' : '',
+      'How swper set itself up for this computer:',
       [name, quant, ctx ? `${Math.round(ctx / 1024)}K context` : '', speed, c.quick ? 'fast start while the rest arrives' : ''].filter(Boolean).join(' · '),
       ...(m.reasons || [])].filter(Boolean).join('\n');
   }
@@ -829,7 +833,8 @@
   }
 
   // ---------- fast start ----------
-  // On the first launch a small model answers while the full one copies in the background.
+  // On the first launch a small model answers while the full one copies in the background (on a
+  // big computer: the 4B, then the 9B, then the big model, one switch at a time).
   // The status line shows the copy quietly; the switch happens between turns, never mid-answer.
   const STATUS = 'Runs on this computer · works offline';
   const statusLine = () => state.handedOff ? `${state.handedOff} is helping · your files stay on this computer` : STATUS;
@@ -994,6 +999,7 @@
         state.base = `http://127.0.0.1:${cfg.port}`;
         if (!state.handedOff) { agent.baseUrl = state.base; agent.apiKey = cfg.key; agent.contextTokens = cfg.context; }
         $('status').textContent = statusLine();
+        if (cfg.quick) watchUpgrade();   // a big computer: the 9B now, the big model still on its way
       } catch (err) {
         $('status').textContent = STATUS;   // keep answering with the small model
         console.error(err);
