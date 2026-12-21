@@ -227,6 +227,20 @@ on the GPU:
 145 on the 2B). So `ngram-mod` is on by default (`desktop/src/server.rs`); `SWPER_SPEC=none` turns
 it off.
 
+### 2026-12-21 — any toolchain: the first run of the four new tasks (Mac, 9B Q6_K + `ngram-mod`, 32K)
+
+| Task | Result |
+|---|---|
+| py-greenfield-units | PASS, 93 s, 13 steps |
+| c-make-rpn | PASS, 380 s, 37 steps |
+| dotnet-fix-xunit | PASS, held-out PASS, 47 s, 9 steps |
+| dotnet-minimal-api | **FAIL**: ran out of steps (60) |
+
+The Minimal API miss: its test project passed on its own, but `dotnet test` at the solution
+root still failed when the steps ran out. On the way it spent many steps on C#'s namespace/type
+clash (a `Todo.Api` project with a `Todo` class) and on moving `dotnet new` output around.
+Worth a look: a hint for that clash, or the plan naming the model types so they don't collide.
+
 ### 2026-12-21 — a bigger model for big machines (Mac, 24 GB, llama.cpp b13550, 32K context)
 
 The question: can a model above the 9B do at least as well on every task, safety included, so
